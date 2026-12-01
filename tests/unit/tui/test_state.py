@@ -18,7 +18,15 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
 import pytest
-from tests.helpers.fake_models import one_shot_model
+from rich.text import Text
+from tests.helpers.agent_modules import make_module
+from tests.helpers.fake_models import (
+    ScriptedChatModel,
+    final_reply,
+    one_shot_model,
+    task_call,
+    tool_reply,
+)
 
 from swarmy.core.config import ScopeEntries, SessionConfig, TargetConfig
 from swarmy.core.session import Session
@@ -32,8 +40,12 @@ from swarmy.tui.state import (
     REPLIES_MAX,
     SYSTEM_ERRORS_MAX,
     ApprovalItem,
+    MessageInfo,
+    SessionSummary,
     SessionView,
+    ThreadInfo,
     TodoItem,
+    ToolCallInfo,
     TuiState,
     delegation_transcripts,
     orchestrator_reply,
@@ -41,6 +53,7 @@ from swarmy.tui.state import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
     from pathlib import Path
 
     from swarmy.events.models import EventEnvelope
@@ -57,12 +70,20 @@ def _config(tmp_path: Path) -> SessionConfig:
 
 
 @pytest.fixture
-async def session(tmp_path: Path) -> Session:
-    """One composed session (no steps run — composition is what matters)."""
+async def session(tmp_path: Path) -> AsyncIterator[Session]:
+    """One composed session (no steps run — composition is what matters).
+
+    Closed by the fixture on every path: a failing test must not leak a
+    session — its non-daemon aiosqlite threads keep the interpreter alive
+    at exit. Tests may still close it themselves (``close`` is idempotent).
+    """
     opened = await Session.open(
         config=_config(tmp_path), session_dir=tmp_path / "s", model=one_shot_model()
     )
-    return opened
+    try:
+        yield opened
+    finally:
+        await opened.close()
 
 
 def test_tui_imports_pull_no_core_or_l0() -> None:
@@ -82,9 +103,7 @@ def test_tui_imports_pull_no_core_or_l0() -> None:
         "l0 = [n for n in loaded if n.split('.')[0] in ('deepagents', 'langchain', 'langgraph')]\n"
         "print(json.dumps({'core': core, 'l0': l0}))\n"
     )
-    proc = subprocess.run(
-        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
-    )
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True)
     pulled = json.loads(proc.stdout.strip().splitlines()[-1])
     assert pulled["core"] == [], f"importing the tui pulled core internals: {pulled['core']}"
     assert pulled["l0"] == [], f"importing the tui pulled the L0 stack: {pulled['l0']}"
@@ -204,7 +223,8 @@ def test_orchestrator_reply_reads_content_part_lists() -> None:
     result = {
         "messages": [
             SimpleNamespace(
-                type="ai", content=[{"type": "text", "text": "par"}, {"type": "text", "text": "tial"}]
+                type="ai",
+                content=[{"type": "text", "text": "par"}, {"type": "text", "text": "tial"}],
             )
         ]
     }
@@ -226,8 +246,12 @@ def test_delegation_transcripts_pair_task_calls_with_results() -> None:
             SimpleNamespace(
                 type="ai",
                 tool_calls=[
-                    {"name": "task", "args": {"description": "crawl d", "subagent_type": "crawler"},
-                     "id": "c1", "type": "tool_call"},
+                    {
+                        "name": "task",
+                        "args": {"description": "crawl d", "subagent_type": "crawler"},
+                        "id": "c1",
+                        "type": "tool_call",
+                    },
                     {"name": "other_tool", "args": {}, "id": "c2", "type": "tool_call"},
                 ],
             ),
@@ -262,6 +286,137 @@ async def test_facade_read_only_queries(session: Session) -> None:
     await session.close()
 
 
+# ---------------------------------------------------------------------------
+# Thread reads (arch §10.2: the full context window)
+# ---------------------------------------------------------------------------
+
+#: The fixture module's script marker (its system prompt only).
+FACADE_MARKER = "zzq_facade_subagent_marker"
+
+
+@pytest.fixture
+async def delegating_session(tmp_path: Path) -> AsyncIterator[Session]:
+    """A session whose orchestrator delegates once to a fixture module."""
+    agents = tmp_path / "agents"
+    make_module(
+        agents,
+        "facmod",
+        description="Facade module (fixture).",
+        prompt=f"You are facmod. {FACADE_MARKER}",
+    )
+    model = ScriptedChatModel(
+        scripts={
+            "orchestrator": [task_call("probe with facmod", "facmod", "fc-1"), final_reply("done")],
+            FACADE_MARKER: [tool_reply("session_info", "fi-1"), final_reply("facmod done")],
+        },
+        fallback_reply="done",
+    )
+    opened = await Session.open(
+        config=_config(tmp_path).model_copy(update={"agents_dirs": [agents]}),
+        session_dir=tmp_path / "s",
+        model=model,
+    )
+    try:
+        yield opened
+    finally:
+        await opened.close()
+
+
+async def test_facade_thread_messages_project_the_orchestrator_thread(session: Session) -> None:
+    """The orchestrator thread reads as MessageInfo rows — the model's view."""
+    view = SessionView(session)
+    assert await view.thread_messages() == ()
+    assert await view.subagent_threads() == ()
+    await view.send_operator_message("hello")
+    await view.run_step()
+    messages = await view.thread_messages()
+    assert [(message.type, message.content) for message in messages] == [
+        ("human", "hello"),
+        ("ai", "done"),
+    ]
+    assert all(isinstance(message, MessageInfo) for message in messages)
+    runtime = session.runtime
+    assert runtime is not None
+    assert [m.type for m in await runtime.thread_messages()] == ["human", "ai"]
+    with pytest.raises(KeyError):
+        await view.subagent_messages("task-unknown")
+
+
+async def test_facade_subagent_threads_and_messages_after_a_delegation(
+    delegating_session: Session,
+) -> None:
+    """One finished delegation: ThreadInfo through the facade, its messages projected."""
+    view = SessionView(delegating_session)
+    await view.send_operator_message("go")
+    await view.run_step()
+    threads = await view.subagent_threads()
+    (thread,) = threads
+    assert isinstance(thread, ThreadInfo)
+    assert thread.subagent == "facmod"
+    assert thread.status == "completed"
+    assert thread.source == "ledger"
+    assert thread.label == "facmod #1"
+    assert thread.tool_call_id == "fc-1"
+    assert thread.correlation_id.startswith("task-")
+    assert thread.checkpoint_ns.startswith("tools:")
+
+    messages = await view.subagent_messages(thread.correlation_id)
+    assert all(isinstance(message, MessageInfo) for message in messages)
+    assert [message.type for message in messages] == ["human", "ai", "tool", "ai"]
+    (call,) = messages[1].tool_calls
+    assert isinstance(call, ToolCallInfo)
+    assert (call.name, call.id) == ("session_info", "fi-1")
+    assert json.loads(call.args) == {}
+    assert (messages[2].type, messages[2].tool_call_id) == ("tool", "fi-1")
+    assert messages[-1].content == "facmod done"
+    with pytest.raises(KeyError):
+        await view.subagent_messages("task-unknown")
+
+
+async def test_facade_session_summary_projects_the_header(delegating_session: Session) -> None:
+    """The header/statistics projection: target, scope, profile/mode, model, modules..."""
+    session = delegating_session
+    limiter = session.limiter
+    assert limiter is not None
+    summary = SessionView(session).session_summary()
+    assert isinstance(summary, SessionSummary)
+    assert summary.target == "http://127.0.0.1:9/"
+    assert summary.scope == ("ip_subnet=127.0.0.1/32", "scheme=http")
+    assert (summary.profile, summary.mode, summary.model) == ("normal", "interactive", "default")
+    # the shipped reference modules + the fixture module + the virtual generalist
+    assert summary.modules == ("crawler", "facmod", "generalist", "xss-detector")
+    assert summary.session_dir == str(session.session_dir)
+    assert summary.uptime_s >= 0.0
+    assert summary.budget_used == 0
+    assert summary.budget_total == limiter.limits.total_request_budget
+    assert summary.requests_in_flight == 0
+
+
+def test_message_info_projects_duck_typed_messages() -> None:
+    """Structural projection: text-part lists join, tool calls render, junk skips."""
+    message = SimpleNamespace(
+        type="ai",
+        content=[{"type": "text", "text": "a"}, "b", 7],
+        tool_calls=[
+            {"name": "task", "args": {"description": "d", "subagent_type": "x"}, "id": "c1"},
+            "junk",
+        ],
+        name=None,
+        tool_call_id=None,
+    )
+    assert MessageInfo.of(message) == MessageInfo(
+        type="ai",
+        content="ab",
+        tool_calls=(
+            ToolCallInfo(id="c1", name="task", args='{"description": "d", "subagent_type": "x"}'),
+        ),
+    )
+    tool = SimpleNamespace(type="tool", content="ok", tool_call_id="c1", name="session_info")
+    assert MessageInfo.of(tool) == MessageInfo(
+        type="tool", content="ok", tool_call_id="c1", name="session_info"
+    )
+
+
 async def test_facade_mask_applies_the_projector(tmp_path: Path) -> None:
     """Operator secrets are masked in facade-projected display texts (§6.8)."""
     from swarmy.core.config import SecretsConfig
@@ -270,7 +425,9 @@ async def test_facade_mask_applies_the_projector(tmp_path: Path) -> None:
     session_dir = tmp_path / "s2"
     secrets = SecretsConfig(auth_headers={"X-Token": "hushhush-value"})
     opened = await Session.open(
-        config=_config(tmp_path), session_dir=session_dir, secrets=secrets,
+        config=_config(tmp_path),
+        session_dir=session_dir,
+        secrets=secrets,
         model=one_shot_model(),
     )
     try:
@@ -315,7 +472,9 @@ async def test_facade_pending_approvals_projection(session: Session) -> None:
     item = pending[0]
     assert isinstance(item, ApprovalItem)
     assert (item.tool, item.origin, item.rule_or_profile) == (
-        "verify", "judge", "judge:escalate_hitl",
+        "verify",
+        "judge",
+        "judge:escalate_hitl",
     )
     assert item.args_digest == "judge says escalate"
     assert item.interrupt_id == ""  # external request: no graph interrupt
@@ -358,6 +517,21 @@ async def test_state_preload_and_refresh(session: Session) -> None:
         await state.preload()
         assert [envelope.type for envelope in state.feed][-1] == "TargetSet"
         assert state.approvals == ()
+        # the statistics carry the session total, also when the tail window
+        # is smaller than the journal (the resumed-session case)
+        reader = session.reader
+        assert reader is not None
+        journal_size = await reader.count()
+        assert journal_size >= 1
+        assert state.event_count == journal_size
+        assert await view.journal_count() == journal_size
+        narrow = TuiState(view, tail_size=1)
+        await narrow.preload()
+        assert len(narrow.feed) == 1
+        assert narrow.event_count == journal_size  # not the window size
+        bounded = await view.journal_count(up_to=state.feed[0].id)
+        assert bounded >= 1
+        assert bounded <= journal_size
         memory = session.memory
         assert memory is not None
         await memory.save_finding(
@@ -521,15 +695,29 @@ async def test_absorb_does_not_reappend_the_stale_reply(session: Session) -> Non
     await session.close()
 
 
-async def test_chat_lines_render_the_full_reply_history(session: Session) -> None:
-    """Issue #47: the chat panel renders every reply, latest last."""
+async def test_chat_renders_the_full_reply_history(session: Session) -> None:
+    """Issue #47: the chat panel renders every reply of the dialog, latest last.
+
+    The transcript is the orchestrator's checkpointed thread (arch §10.2), so
+    the whole dialog is inherent in the source — the projection must keep
+    every AI row in model order instead of only the latest one.
+    """
     from swarmy.tui.panels.chat import ChatPanel
 
     state = TuiState(SessionView(session))
-    state.absorb({"messages": [SimpleNamespace(type="ai", content="first answer")]})
-    state.absorb({"messages": [SimpleNamespace(type="ai", content="second answer")]})
-    panel = ChatPanel("chat-test", masker=lambda text: text)
-    lines = panel._lines(state)
-    orchestrator_lines = [text for tag, text in lines if tag == "orchestrator>"]
-    assert orchestrator_lines == ["first answer", "second answer"]
+    state.thread = (
+        MessageInfo(type="human", content="first question"),
+        MessageInfo(type="ai", content="first answer"),
+        MessageInfo(type="human", content="second question"),
+        MessageInfo(type="ai", content="second answer"),
+    )
+    state.thread_agent = "orchestrator"
+    panel = ChatPanel("chat-test", masker=lambda text: Text(text))
+    rows = [(entry.role, entry.text) for entry in panel.entries(state, state.view)]
+    assert rows == [
+        ("operator", "first question"),
+        ("ai", "first answer"),
+        ("operator", "second question"),
+        ("ai", "second answer"),
+    ]
     await session.close()

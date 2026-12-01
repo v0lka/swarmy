@@ -83,7 +83,9 @@ the chat in v0.1 — the first chat message is the operator's own).
 gRPC tools; semantic (vector) search over memory; Docker sandboxing;
 integration with external proxies (Burp/mitm); headless mode without a TUI;
 automatic attack-tree correlation; multi-user modes; non-HTTP evidence kinds
-(`screenshot`, `har`, `grpc_file` — reserved in the enum).
+(`screenshot`, `har`, `grpc_file` — reserved in the enum); background delegations
+(a delegation outliving the operator's turn — nudges to a running delegation are
+already there, §6.2).
 
 ---
 
@@ -445,7 +447,7 @@ attack-tree node → draft report.
    swarmy demo.yaml --session-dir demo-session
    ```
 
-3. Formulate the task in the **Chat** panel:
+3. Formulate the task in **Chat**:
 
    ```text
    check the target for reflected XSS
@@ -453,8 +455,7 @@ attack-tree node → draft report.
 
    Or put the same text into `goal.md` next to `demo.yaml` (or pass it with
    `--goal-file PATH`) — then the console starts the mission by itself as soon
-   as it opens; the goal still shows up in the Chat panel as your first
-   message.
+   as it opens; the goal still shows up in the chat as your first message.
 
    Then the system goes on by itself: `crawler` walks `robots.txt`,
    `sitemap.xml` and pages, putting endpoints into memory (`EndpointsDiscovered`
@@ -466,11 +467,12 @@ attack-tree node → draft report.
    candidate. The detector's POST probes — class `network-write` — are gated
    by the module's manifest gate (`interrupt_on: http_post: true` in
    `agents/xss-detector/AGENT.md`), independently of the strictness profile:
-   approve them in the **HITL Approvals** panel.
+   approve them on the HITL card pinned in **Chat** (§6.5; the **Approvals** tab
+   lists the whole queue).
 
-4. Watch and steer: **Swarm Activity** shows the live event feed and the
-   `task()` delegation tree; **Findings & Endpoints** — the endpoint map and
-   finding cards with evidence links; **Attack Trees** grows
+4. Watch and steer: **Activity** shows the live event feed and the `task()`
+   delegation table; **Findings** and **Endpoints** — the finding cards with
+   evidence links and the endpoint map; **Attack Trees** grows
    `precondition --enables--> finding --leads_to--> goal`.
 
 5. Generate the report: ask the orchestrator in chat — "generate the report".
@@ -504,87 +506,170 @@ orchestrator model on resume.
 
 ## 6. Operator console (TUI)
 
-The console is a Textual application with a **2×3** grid (six panels). The
-session loop lives as a worker inside the UI loop; panel updates are
-coalesced — events are not lost, only redundant repainting is.
+The console is a Textual application built **around the chat**: the transcript of the
+inspected agent takes the left third of a wide terminal and everything else is a tab
+beside it. The session loop lives as a worker inside the UI loop; panel updates are
+coalesced — events are not lost, only redundant repainting is (a long `task()`
+delegation never freezes the console).
+
+Two layouts, switched automatically by the terminal size:
+
+- **wide** (≥ 100×24) — the chat column on the left, the tab strip **Activity ·
+  Findings · Endpoints · Attack Trees · Plan · Approvals · Session** on the right;
+- **stacked** (a narrow or short terminal) — one strip over the whole screen with
+  **Chat** as its first tab.
+
+The switch is a stylesheet relayout: nothing you typed, scrolled or selected is lost
+when the terminal is resized. Only the visible tabs are repainted; a hidden tab
+catches up in one render when you open it. The look is one palette (a dark blue-gray
+scheme with a cyan accent, borrowed from the netprobe dashboard); the red background
+of untrusted target content is deliberately not part of it and cannot be restyled.
+
+| # | Tab | What it shows |
+|---|-----|---------------|
+| 1 | **Chat** | The inspected agent's full context window (your messages, the agent's prose, every tool call with its arguments and result, reasoning, nudges), the agent chips above it, the composer and the pinned HITL card under it — §6.2 |
+| 2 | **Activity** | The live event feed, the delegation table, the approval queue line — §6.3 |
+| 3 | **Findings** | The finding table, the raw finding card, the evidence viewer — §6.4 |
+| 4 | **Endpoints** | The endpoint map with status / out-of-scope filters — §6.4 |
+| 5 | **Attack Trees** | The interactive tree — §6.6 |
+| 6 | **Plan** | The orchestrator's todos and the session statistics — §6.7 |
+| 7 | **Approvals** | The whole pending HITL queue (read-only overview; decisions are given in Chat) — §6.5 |
+| 8 | **Session** | Target, scope, profile, mode, model, the module roster, the session folder, uptime, limiter counters — §6.8 |
 
 ### 6.1. Keys
 
+`f1` opens the key reference for the active tab at any moment; `f1` or `esc` closes it.
+The session keeps running while it is open.
+
 | Key | Action |
 |---------|----------|
-| `1` | focus Chat (input field) |
-| `2` | focus Swarm Activity (delegation table) |
-| `3` | focus Findings & Endpoints (findings table) |
-| `4` | focus HITL Approvals (request table) |
-| `5` | focus Attack Trees |
-| `6` | focus Progress & Plans |
+| `1` … `8` | the tabs in strip order (`1` — Chat, the focus lands on the composer; `2`–`8` — the tab's table) |
+| `ctrl+←` / `ctrl+→` | previous / next tab (the typing focus stays where it is, also while composing) |
+| `tab` / `shift+tab` | cycle the focus: chat input → agent chips → tab strip → the active panel (its focus target, then its filter chips — `enter` presses a chip, `space` ticks the out-of-scope box; the HITL card, when shown, is the last stop) |
+| `ctrl+t` / `ctrl+shift+t` | next / previous agent chip (the delegations in order; a click on a chip does the same) |
+| `←` / `→` (on the chip strip) | previous / next agent chip — the strip's own keys while it has the focus |
+| `f1` / `esc` | the key reference / close it |
 | `ctrl+q` | correct exit: WAL checkpoint, session release |
-| `Enter` (in the chat field) | send a message to the orchestrator |
+| any printable key | starts a chat message from any focus |
+| `enter` (in the composer) | send: to the orchestrator, or — in nudge mode — to the selected delegation |
+| `shift+enter` / `ctrl+j` | a newline in the composer |
+| `↑` / `↓` (in the composer) | on the first/last line: the message history; otherwise move the cursor |
+| `esc` (in the composer) | leave the field (in nudge mode: back to the orchestrator first) |
+| `↑` / `↓` (in a table) | move the row/node cursor; `enter` opens the row's card |
+| `space` (in Attack Trees) | collapse / expand the node |
 
-A status line at the bottom of the screen shows liveness and completion: a spinner
-with the elapsed step time and the age of the last event while the orchestrator works,
+A status line under the header shows liveness and completion: a spinner with the
+elapsed step time and the age of the last event while the orchestrator works,
 `waiting for operator approval` while a HITL request is pending, and
 `turn complete` / `plan complete` / `idle` otherwise (a toast marks each finished turn).
+The footer repeats the key hints.
 
 ### 6.2. Chat
 
-A dialogue between the operator and the orchestrator. Write tasks in human
-language: the orchestrator plans the work with its todo list (`write_todos`),
-delegates to subagents and reports back in the chat. In `interactive` mode the
-orchestrator agrees significant forks with
-you before acting. The task wording sets the
-session focus: "check the target for reflected XSS", "map the attack surface",
-"verify finding #3". The orchestrator puts artifacts (endpoints, findings,
-facts) into memory; the chat carries brief statuses, the data lives in the
-panels.
+The chat column is **the full context window of the inspected agent** — not only the
+dialog:
 
-### 6.3. Swarm Activity
+- **Transcript.** Your messages and the orchestrator's prose as markdown; every tool
+  call as one collapsed line (`▸ http_get url=… ✓ 200 113ms`) — press `enter` on it to
+  see the arguments and the (budgeted) result; `task → crawler #1: «…» ✓ 2m14s` for a
+  delegation (`enter` switches to that subagent); reasoning collapsed to a line;
+  nudges in yellow; platform messages in red. Messages you send appear immediately
+  (they are journaled the moment you press `enter`, the thread catches up with the
+  next step). Only the tail of a long thread is kept on screen (`older messages
+  omitted`); the transcript follows new messages until you scroll up — then a
+  `new messages ↓` line appears. Target content inside the transcript is shown on a
+  red background, never parsed as markup (§8.4).
+- **Agent chips.** Above the transcript: `orchestrator`, then one chip per delegation
+  in the order they were requested — `crawler #1`, `crawler #2`, … — with a green
+  dot while running, a muted marker with the outcome when finished, and a `⏸` badge
+  while an approval is pending for it. Click a chip or press `ctrl+t` to inspect that
+  agent's thread; the orchestrator's thread shows `orchestrator ▸ nudge → crawler #1`
+  lines for the nudges you sent.
+- **Composer.** The multi-line field under the transcript: `enter` sends to the
+  orchestrator, `shift+enter` inserts a newline, `↑`/`↓` on the first/last line walk
+  your message history, `esc` leaves the field. Write tasks in human language: the
+  orchestrator plans the work with its todo list (`write_todos`), delegates to
+  subagents and reports back. In `interactive` mode the orchestrator agrees
+  significant forks with you before acting. The task wording sets the session focus:
+  "check the target for reflected XSS", "map the attack surface", "verify finding #3".
+  The orchestrator puts artifacts (endpoints, findings, facts) into memory; the chat
+  carries brief statuses, the data lives in the tabs.
+- **Nudge mode.** Select a delegation chip and the composer changes: a warning-coloured
+  frame titled `nudge ▸ crawler #1 · …`. What you send now goes **to that running
+  subagent**, not to the orchestrator — it is delivered before the subagent's next
+  model call, whatever the orchestrator is doing. `esc` returns to the orchestrator
+  first. A finished delegation cannot be nudged: the field is disabled with a hint.
+  Every nudge is journaled (`SubagentNudged`) before it is delivered, and the
+  orchestrator is told about it; if the delegation finishes before the nudge could be
+  delivered, the orchestrator gets that notice instead — your steering is never
+  silently dropped.
+- **The HITL card.** When a tool call waits for your decision, a card is pinned above
+  the composer — see §6.5.
 
-The live event feed (journal-first: the 200-line journal tail at open, then
-every bus event; the panel keeps the newest 400 lines of a 1 000-line window)
-+ the `task()` delegation table keyed by `correlation_id` (one row per
-delegation: who was delegated, who finished, the status) and the approval
-queue status. By `correlation_id` any trace in the journal can be pulled out
-during a session review (§13).
+### 6.3. Activity
 
-### 6.4. Findings & Endpoints
+The live event feed (journal-first: the 200-line journal tail at open, then every bus
+event; the panel keeps the newest 400 lines of a 1 000-line window; the filter chips
+narrow it by type — all / http / task / guardrail / memory; `tab` from the delegation
+table reaches them, `enter` presses one) + the `task()` delegation
+table keyed by `correlation_id` (one row per delegation: who was delegated, who
+finished, the status) and the approval queue status. By `correlation_id` any trace in
+the journal can be pulled out during a session review (§13).
 
-Tables of endpoints (host, method, path, research status, out-of-scope flag)
-and findings from the session memory, plus finding cards: severity, status,
-reproduction steps, absolute paths to the raw evidence files
-(`evidence/<request-id>/request.txt`, `response.txt`). The card's structured
-fields and evidence paths are shown directly; its title, reproduction steps
-and description are rendered through the session projector (secret masking,
-byte budget, normalization); §6.8 untrusted markers are shown as a red
-background, never printed as text. Raw values live in
-`memory.sqlite` and `evidence/` — verification by a pentester uses those. The
-event feeds and the chat show sanitized projections as well; untrusted content
-is highlighted with a red background.
+### 6.4. Findings and Endpoints
 
-### 6.5. HITL Approvals
+Two tabs over the same session memory. **Endpoints** — the map of the target (host,
+method, path, research status, out-of-scope flag) with status and out-of-scope
+filter chips (`tab` from the table reaches them: `enter` presses a status chip,
+`space` ticks the out-of-scope box); a detail card follows the cursor. **Findings** — the severity-sorted
+table and the finding cards: severity, status, reproduction steps, absolute paths to
+the raw evidence files (`evidence/<request-id>/request.txt`, `response.txt`); press
+`v` to open the evidence in a read-only viewer (`left`/`right` between the files,
+`esc` to close). The card's structured fields and evidence paths are shown directly;
+its title, reproduction steps and description are rendered through the session
+projector (secret masking, byte budget, normalization); untrusted markers are shown
+as a red background, never printed as text. Raw values live in `memory.sqlite` and
+`evidence/` — verification by a pentester uses those. The event feeds and the chat
+show sanitized projections as well; untrusted content is highlighted with a red
+background.
 
-A visible FIFO queue of approval requests (§7.4). Selecting a request opens a
-decision modal: the tool, sanitized arguments (`args_digest`), the gate reason
-(profile/rule/mode/judge escalation) and the gate source (`profile` / `module`
-/ `mode` / `judge`). The modal blocks the operator, but **does not block
-the swarm**: the other subagents keep working, their requests wait in the
-queue.
+### 6.5. Approvals (HITL)
+
+Decisions are given **in the Chat**, on the card pinned above the composer (§7.4):
+`approval 1 of N pending`, the tool and its key argument, the gate origin
+(profile / rule / mode / judge escalation), the request id and the sanitized
+arguments (`args_digest`, collapsed — click to expand). `Approve`, `Reject`, or
+`Edit`: the edit form is an inline JSON field; invalid JSON keeps the card and shows
+the error, valid JSON is sent as the `edit` decision. The card is the only thing that
+asks for your attention — it never blocks the swarm: the other subagents keep
+working, their requests queue behind the head, and every tab keeps updating. The
+**Approvals** tab (7) shows the whole queue in order with the count on its label;
+`enter` on a row takes you to the card in Chat.
 
 ### 6.6. Attack Trees
 
-An interactive rendering of attack trees from memory: node expansion,
-navigation from a tree node to a finding card.
+An interactive rendering of attack trees from memory: `space` collapses/expands a
+node, `enter` on a node linked to a finding switches to the Findings tab and opens
+that finding's card.
 
-### 6.7. Progress & Plans
+### 6.7. Plan
 
-The orchestrator's todo list (an L0 state projection written through
-`write_todos`; until the first todo appears the panel shows the live
-delegation plan from `TaskRequested`/`TaskCompleted`) and session
-statistics: endpoints by research status (`undiscovered/probed/analyzed`) and
-out-of-scope count, findings by severity plus the verified count, delegations
-running/completed/failed, and the journal event total.
+The orchestrator's todo list (an L0 state projection written through `write_todos`;
+until the first todo appears the tab shows the live delegation plan from
+`TaskRequested`/`TaskCompleted`) and session statistics: endpoints by research
+status (`undiscovered/probed/analyzed`) and out-of-scope count, findings by severity
+plus the verified count, delegations running/completed/failed, and the journal event
+total.
 
-### 6.8. Finishing
+### 6.8. Session
+
+The open session at a glance: the target base URL, the scope entries, the strictness
+profile and the autonomy mode, the configured model, the loaded module roster (name
+and description), the session folder, the uptime and the session-global limiter
+counters. Read-only; module descriptions are module-author text rendered through the
+session projector.
+
+### 6.9. Finishing
 
 `ctrl+q` — WAL checkpoint and a correct session close (`--resume` is possible
 afterwards). Closing the terminal or a kill does not corrupt data: the journal
@@ -645,7 +730,7 @@ applied to a **specific** interrupt.
 
 ```
 a subagent calls a tool (verify/destructive)
-  └─ graph interrupt → checkpointer → ApprovalQueue (FIFO) → TUI modal
+  └─ graph interrupt → checkpointer → ApprovalQueue (FIFO) → the pinned HITL card in Chat (§6.5)
        └─ operator decision → Command(resume) → the graph continues
             ├─ approve → the call executes (guardrails still apply!)
             ├─ edit    → the call executes with edited arguments
@@ -661,7 +746,7 @@ Guarantees:
   `GuardrailPipeline` (properties §8.1);
 - the operator sees **sanitized** arguments (secret masking, truncation);
 - LLM judge escalations go into the same queue with origin `judge` (§8.1);
-- the modal blocks the operator, but not the swarm.
+- the card asks for the operator's attention, but never blocks the swarm.
 
 ---
 
@@ -835,7 +920,7 @@ Matching — the first policy that covers the event; `on` accepts a string or a 
   press on the target harder than a single agent.
 - Each delegation is assigned a `correlation_id`; all of the subagent's events/evidence
   carry it. `TaskRequested`/`TaskCompleted` link the call tree — this is
-  the basis of the Swarm Activity panel and the trace in the journal
+  the basis of the Activity tab and the trace in the journal
   (`by_correlation`, §13).
 
 ### 9.5. Life cycle of a network call
@@ -883,6 +968,7 @@ The journal is append-only; the journal write happens **before** fan-out to subs
 | `TaskCompleted` | platform/orchestrator | same |
 | `OperatorMessage` | platform (TUI) | `text_digest` |
 | `OperatorDecision` | platform (TUI) | `request_id`, `decision: approve/edit/reject`, `edited_args_digest?` |
+| `SubagentNudged` | platform (TUI) | `correlation_id`, `subagent`, `nudge_digest`, `origin: operator`, `status` — the audit row of a nudge to a running delegation (§6.2), journaled before the text is queued for its next model call |
 
 Events are created **only** by the platform or the `emit_event` tool — modules have no
 direct access to the bus/journal, and forging `source` is impossible. When a

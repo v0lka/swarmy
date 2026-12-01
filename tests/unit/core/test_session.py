@@ -12,14 +12,16 @@ Roadmap T3.1.3:
 
 from __future__ import annotations
 
+import json
 import shutil
 import sqlite3
 from pathlib import Path
 
 import pytest
+from langgraph.types import Interrupt, StateSnapshot
 from tests.helpers.fake_models import ScriptedChatModel, final_reply, one_shot_model, task_call
 
-from swarmy.core.config import ScopeEntries, SessionConfig, TargetConfig
+from swarmy.core.config import ScopeEntries, SecretsConfig, SessionConfig, TargetConfig
 from swarmy.core.session import Session, SessionError
 
 pytestmark = pytest.mark.unit
@@ -72,6 +74,54 @@ async def test_open_creates_all_components_on_one_database(
         # TargetSet published exactly once (fresh start)
         envelope = await session.reader.by_type("TargetSet")
         assert len(envelope) == 1
+    finally:
+        await session.close()
+
+
+async def test_approval_digest_is_masked_unwrapped_json(
+    tmp_path: Path, model: ScriptedChatModel
+) -> None:
+    """The composed ``ApprovalQueue`` sanitizes the digest for the operator, not a model.
+
+    Masking runs (an argument echoing a secret never surfaces), but the §6.8
+    untrusted wrapper stays off: the approval card parses the digest back as
+    its ``Edit`` prefill and headline, and the wrapped shape was a production
+    defect (every Edit opened on ``{}``, a save then dropped the arguments).
+    """
+    session = await Session.open(
+        config=_config(tmp_path),
+        session_dir=tmp_path / "s",
+        model=model,
+        secrets=SecretsConfig(tokens={"api_key": "s3cr3t-value"}),
+    )
+    try:
+        queue = session.approvals
+        assert queue is not None
+        queue.refresh(
+            StateSnapshot(
+                values={},
+                next=(),
+                config={"configurable": {"thread_id": "t"}},
+                metadata=None,
+                created_at=None,
+                parent_config=None,
+                tasks=(),
+                interrupts=(
+                    Interrupt(
+                        value={
+                            "name": "http_post",
+                            "args": {"url": "http://127.0.0.1:9/x", "token": "s3cr3t-value"},
+                        },
+                        id="int-1",
+                    ),
+                ),
+            )
+        )
+        request = queue.pending()[0]
+        assert json.loads(request.args_digest) == {
+            "token": "<masked:api_key>",
+            "url": "http://127.0.0.1:9/x",
+        }
     finally:
         await session.close()
 

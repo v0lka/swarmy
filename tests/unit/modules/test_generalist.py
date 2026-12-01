@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from swarmy.core.nudges import NudgeMiddleware
 from swarmy.modules.generalist import (
     GENERALIST_DESCRIPTION,
     GENERALIST_EVENTS,
@@ -94,7 +95,9 @@ def test_loader_assembles_the_generalist_with_platform_tools_and_gates() -> None
         "http_delete": True,
         "emit_event": False,
     }
-    assert len(subagent["middleware"]) == 3
+    # Guardrail, Projector, Nudge (operator nudges, arch §9.4), ToolErrorFeedback
+    assert len(subagent["middleware"]) == 4
+    assert isinstance(subagent["middleware"][2], NudgeMiddleware)
 
 
 def test_generalist_name_is_reserved(tmp_path: Path) -> None:

@@ -76,6 +76,7 @@ from typing import (
 
 from pydantic import BaseModel
 
+from swarmy.core.nudges import NudgeInbox, NudgeMiddleware
 from swarmy.events.models import EVENT_TYPES, EventRegistry
 from swarmy.guardrails.dsl import GuardrailsDslError, parse_module_guardrails
 from swarmy.guardrails.models import ModuleGuardrails, RiskClass
@@ -212,6 +213,12 @@ PlatformToolsetFactory: TypeAlias = Callable[[str, frozenset[str]], PlatformTool
 #: (config budgets + operator secrets, T3.1.1): ``module_name → projector``.
 ProjectorFactory: TypeAlias = Callable[[str], "ContextProjector"]
 
+#: Factory the session wiring passes to build the per-subagent nudge hook
+#: (arch §9.4): ``module_name → NudgeMiddleware`` over the session-global
+#: inbox. Sits next to :data:`ProjectorFactory` for the same reason — the
+#: session, not the loader, owns the shared instance every subagent drains.
+NudgeMiddlewareFactory: TypeAlias = Callable[[str], "NudgeMiddleware"]
+
 #: Factory building the module pipeline's judge band (arch §6.7, P3.4/RD-2):
 #: ``risk_classes → band`` over the session's shared judge.
 JudgeBandFactory: TypeAlias = Callable[[Mapping[str, RiskClass]], "JudgeBand"]
@@ -228,6 +235,18 @@ def _no_platform_tools(module_name: str, declared_event_types: frozenset[str]) -
     this stand-in.
     """
     return {}
+
+
+def _shared_inbox_nudge_factory() -> NudgeMiddlewareFactory:
+    """Default nudge-hook factory: one private inbox shared by the whole load.
+
+    Production wiring (session composition root) passes a factory over the
+    session-global :class:`~swarmy.core.nudges.NudgeInbox`; a standalone load
+    still gets the hook on every subagent, fed by a load-private inbox no
+    operator contour writes to.
+    """
+    inbox = NudgeInbox()
+    return lambda _module_name: NudgeMiddleware(inbox)
 
 
 @dataclass
@@ -693,6 +712,7 @@ class ModuleLoader:
         "_engine_rules_enabled",
         "_include_builtins",
         "_judge_band_factory",
+        "_nudge_factory",
         "_platform_factory",
         "_projector_factory",
         "_strictness",
@@ -708,6 +728,7 @@ class ModuleLoader:
         platform_toolset_factory: PlatformToolsetFactory | None = None,
         tool_registry: ToolRegistry | None = None,
         projector_factory: ProjectorFactory | None = None,
+        nudge_middleware_factory: NudgeMiddlewareFactory | None = None,
         engine_rules_enabled: bool = True,
         judge_band_factory: JudgeBandFactory | None = None,
         include_builtins: bool = True,
@@ -731,6 +752,11 @@ class ModuleLoader:
                 wiring of T3.1.1: config budgets + operator secrets);
                 ``None`` keeps the conservative per-module default from
                 T2.3.2.
+            nudge_middleware_factory: per-subagent operator-nudge hook
+                factory (arch §9.4) over the session-global
+                :class:`~swarmy.core.nudges.NudgeInbox`; ``None`` gives the
+                load one private shared inbox (standalone loader use — every
+                assembled subagent still carries the hook, nothing feeds it).
             engine_rules_enabled: the layer-2 toggle (config key
                 ``guardrails.engine_rules`` — read since T3.1.1); layer 1
                 invariants are never configurable.
@@ -752,6 +778,11 @@ class ModuleLoader:
         )
         self._tool_registry = tool_registry
         self._projector_factory = projector_factory
+        self._nudge_factory: NudgeMiddlewareFactory = (
+            nudge_middleware_factory
+            if nudge_middleware_factory is not None
+            else _shared_inbox_nudge_factory()
+        )
         self._engine_rules_enabled = engine_rules_enabled
         self._judge_band_factory = judge_band_factory
 
@@ -970,9 +1001,7 @@ class ModuleLoader:
                 )
             )
             return problems, None
-        platform_tools = dict(
-            self._platform_factory(GENERALIST_NAME, frozenset(GENERALIST_EVENTS))
-        )
+        platform_tools = dict(self._platform_factory(GENERALIST_NAME, frozenset(GENERALIST_EVENTS)))
         # The manifest may only name gates for tools the platform toolset
         # actually carries (a gate for a missing tool is a load error).
         manifest = generalist_manifest(
@@ -1391,6 +1420,11 @@ class ModuleLoader:
             "middleware": [
                 GuardrailMiddleware(pipeline, projector=projector),
                 ProjectorMiddleware(projector, tool_classes=PLATFORM_TOOL_BUDGET_CLASSES),
+                # Operator nudges (arch §9.4): before every model call the
+                # hook drains the session inbox for the running delegation
+                # and injects the operator's steering. Present on every
+                # assembled subagent — module and virtual generalist alike.
+                self._nudge_factory(manifest.name),
                 # Innermost: recoverable tool-body failures reach the model
                 # as error feedback instead of aborting the run (see
                 # swarmy.tools.errors).
@@ -1415,6 +1449,7 @@ __all__ = [
     "LoadProblem",
     "ModuleLoader",
     "ModuleTool",
+    "NudgeMiddlewareFactory",
     "PlatformToolset",
     "PlatformToolsetFactory",
     "StrictnessProfile",

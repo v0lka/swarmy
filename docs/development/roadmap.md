@@ -14,9 +14,9 @@
 
 ## 1. How to read this document
 
-- **Hierarchy:** `M1–M5` — milestones (deliverables, each with its own
-  Definition of Done), `P1.1–P5.5` — phases (work areas within a milestone),
-  `T#.#.#` — atomic tasks.
+- **Hierarchy:** `M1–M6` — milestones (deliverables, each with its own
+  Definition of Done; M6 is the post-v0.1 console redesign), `P1.1–P6.5` — phases
+  (work areas within a milestone), `T#.#.#` — atomic tasks.
 - **Mapping to spec:** each phase is tagged with the spec §12.3 phase
   (`F0–F6`); the spec's phase readiness criteria are carried into the phase and
   milestone DoDs and are **not weakened**.
@@ -28,9 +28,9 @@
   its own, without the neighboring tasks of the phase.
 - **Completion:** a task is closed when all its ACs are checked and CI is
   green; a phase is closed when all its tasks are closed and its DoD is met; a
-  milestone is closed per its own DoD (§5.0–§9.0).
+  milestone is closed per its own DoD (§5–§10).
 - **Order:** tasks within a phase are listed in the recommended execution
-  order; dependencies between phases are in §10.
+  order; dependencies between phases are in §11.
 - **Effort estimates and calendar dates are deliberately omitted:** the source
   documents provide no basis for them; the document fixes the composition, the
   order and the readiness criteria.
@@ -48,10 +48,11 @@
 | **M1 Foundation** | P1.1–P1.5 | F0, F1 | Repository, quality tools, domain core: memory (schema+FTS5), events (bus+journal), guardrails (pipeline+DSL), tool registry + module loader | Installation and `swarmy --help` on all platforms; core under unit tests; unit gate ≥ 85% active; a stub module loads | 29 |
 | **M2 Execution perimeter** | P2.1–P2.4 | F2 | Network under control: scope, limits, HTTP client, evidence, LLM-context sanitization | Echo app: out-of-scope is blocked, evidence is written, budgets/masking work; integration gate ≥ 70% active | 13 |
 | **M3 Swarm and HITL** | P3.1–P3.5 | F3 | Orchestrator: config/session/engine, runtime + event policies, HITL (profiles, queue), LLM judge, async parallelism of delegations | "finding → verification" scenario via events; parallel `task()` with global limits; the approval queue works | 19 |
-| **M4 Operator console** | P4.1–P4.4 | F4 | TUI: 6 panels, chat, HITL modals, attack trees | The full session is driven from the TUI without CLI input | 11 |
+| **M4 Operator console** | P4.1–P4.4 | F4 | TUI: the v0.1 panel set (the layout is redesigned in M6), chat, HITL approvals, attack trees | The full session is driven from the TUI without CLI input | 11 |
 | **M5 Reference swarm and release** | P5.1–P5.5 | F5, F6 | Built-in `crawler` and `xss-detector` modules, minimal attack trees, demo session, report, v0.1 release | F5 demo session; `report.md` is generated from the F5 session; v0.1 acceptance (installation from git, D17) | 12 |
+| **M6 Console redesign** (post-v0.1) | P6.1–P6.5 | — (spec D46/D47, arch AD-11/AD-12/AD-13) | Chat-centric console: the nudge path, thread reads, design tokens, two layout regimes, the full context window with agent chips, 7+1 tabs, the pinned HITL card, `f1`; the import-rule gate restored | A nudge reaches a running subagent; the console relayouts without losing state; the gate is green; the documents match | 20 |
 
-Milestones depend linearly (phase composition and exact dependencies are in §10):
+Milestones depend linearly (phase composition and exact dependencies are in §11):
 
 ```
 M1 (foundation: F0+F1)
@@ -67,13 +68,17 @@ M4 (operator console: F4)
  │
  ▼
 M5 (reference swarm, report, release: F5+F6)
+ │
+ ▼
+M6 (console redesign: post-v0.1, D46/D47)
 ```
 
 The meaning of the boundaries: after M1 the system has a core without network
 and agents; after M2 — controlled access to the target with scope/limits/
 evidence guarantees; after M3 — a working swarm with HITL (headless, no TUI);
 after M4 — a session driven from the TUI; M5 brings it to the demo scenario
-and the v0.1 release.
+and the v0.1 release; M6 (post-v0.1) redesigns the console around the chat and
+adds the operator nudge path without touching the v0.1 criteria.
 
 ---
 
@@ -114,10 +119,10 @@ execution order needs clarification.
 | RD-3 | ToolRegistry (arch §6.1) is assigned to P1.5 (the loader phase) | arch §18.3 does not assign §6.1; name collisions and risk classes are needed by the loader for fail-fast assembly of SubAgent dicts (§8.3) |
 | RD-4 | In M1 the argument digests in `GuardrailBlocked` are trivial truncation; from P2.3 (T2.3.2) they are replaced with ContextProjector | arch §5.5 requires the projector for all digests, but ContextProjector is implemented in F2; in F1 the bus/journal are already needed |
 | RD-5 | The "verifier" of the demo scenario — without a new built-in module: a re-delegation of `xss-detector` with safe payloads + the platform `update_finding_status` | spec §4.6 fixes exactly two built-in v0.1 modules; arch §13.4 mentions `task(verifier)` without defining a separate module |
-| RD-6 | The F3 criterion "the HITL modal intercepts destructive" is accepted in two steps: queue logic — headless acceptance in P3.3; the UI modal — in P4.3 (final acceptance together with F4) | The TUI is implemented in F4 (spec §12.3); the potential contradiction between the F3 and F4 criteria is resolved by splitting the acceptance |
+| RD-6 | The F3 criterion "the HITL gate intercepts destructive" is accepted in two steps: queue logic — headless acceptance in P3.3; the UI decision surface — in P4.3 (a modal at v0.1; the pinned card since M6 — final acceptance together with F4) | The TUI is implemented in F4 (spec §12.3); the potential contradiction between the F3 and F4 criteria is resolved by splitting the acceptance |
 | RD-7 | `generate_report` is included in the engine tools in P5.4; before that the engine is assembled without it | arch §9.1 lists the tool in the assembly, but the report implementation is F6; no stub is required |
 | RD-8 | Migrations of all tables of the single `memory.sqlite` (domain + `events` + FTS) — a single list in `memory/schema.py`; ownership of table semantics stays with the subsystems | arch §4.3 describes a single migrator; the arch §2.5 import rules are not violated (DDL constants are not a cross-import) |
-| RD-9 | Acceptance of P4.4 (the Attack Trees panel) — on fixture tree data (a test fixture writes `AttackNode`/`AttackEdge` into memory); live demo data arrives in P5.3 without a reverse dependency P4.4 ← P5.3 | A mutual dependency P4.4 ↔ P5.3 (panel ← demo data; demo ← panel) would form a cycle against the linear milestone order (§2, §10.1); the panel is verified on a fixture in M4, the end-to-end check "the tree reaches the TUI" stays in P5.3 (T5.3.1) |
+| RD-9 | Acceptance of P4.4 (the Attack Trees panel) — on fixture tree data (a test fixture writes `AttackNode`/`AttackEdge` into memory); live demo data arrives in P5.3 without a reverse dependency P4.4 ← P5.3 | A mutual dependency P4.4 ↔ P5.3 (panel ← demo data; demo ← panel) would form a cycle against the linear milestone order (§2, §11.1); the panel is verified on a fixture in M4, the end-to-end check "the tree reaches the TUI" stays in P5.3 (T5.3.1) |
 | RD-10 | The L0 pre-tool-call middleware hooks are confirmed against the pin (deepagents 0.7.41 → langchain 1.5.2): base class — `langchain.agents.middleware.AgentMiddleware`, hooks `wrap_tool_call`/`awrap_tool_call`, request — `langgraph.prebuilt.tool_node.ToolCallRequest` (fields `tool_call{name,args,id}`, `tool`, `state`, `runtime`); block — returning a `ToolMessage` without calling the handler. `GuardrailMiddleware` runs in the asynchronous `awrap_tool_call` variant, the synchronous hook is fail-closed (RuntimeError) | The hook name matched the arch §6.5/§19.1 assumption; swarmy runs only asynchronously (aiosqlite, Textual), so Enforcement is in `awrap_tool_call`, and the synchronous path is deliberately closed so as not to leave a tool without guardrails; `create_deep_agent(middleware=…)` and `SubAgent["middleware"]` accept a list of middleware (verified against the pin's sources, T1.4.5) |
 
 ---
@@ -180,7 +185,7 @@ Inherits the F0 and F1 criteria (spec §12.3):
 - **Acceptance criteria:**
   - [x] the Py3.15 smoke job is green in CI
   - [x] the minimum versions in `pyproject.toml` match the smoke results
-  - [x] if the smoke is red — an issue is filed in §12 of the roadmap (defect procedure)
+  - [x] if the smoke is red — an issue is filed in §13 of the roadmap (defect procedure)
 
 #### T1.1.5 — Platform CI matrix
 - **What:** GitHub Actions: 4 OS/arch combinations + quality steps; the scaffold for the later coverage gates.
@@ -369,7 +374,7 @@ Inherits the F0 and F1 criteria (spec §12.3):
 - **Acceptance criteria:**
   - [x] composition matrix: each layer blocks independently; an allow requires all (parameterized test)
   - [x] on a block: the tool is not called (spy), `GuardrailBlocked` in the journal and the bus, the agent received feedback with rule_id/layer (test)
-  - [x] the actual L0 middleware hook names are confirmed; the divergence is recorded in §12 of the roadmap
+  - [x] the actual L0 middleware hook names are confirmed; the divergence is recorded in §13 of the roadmap
 
 #### T1.4.6 — Guardrail unit set
 - **What:** the pipeline test scaffold per arch §15.1: DSL, layers, composition, feedback.
@@ -559,7 +564,7 @@ Inherits the F2 criterion (spec §12.3):
 - **Acceptance criteria:**
   - [x] the result of any tool goes through projection (integration test: large body + secret)
   - [x] RD-4 regression test: the digest in `GuardrailBlocked` masks secrets
-  - [x] the names of the L0 post-tool-call hooks are confirmed; any divergence goes to roadmap §12
+  - [x] the names of the L0 post-tool-call hooks are confirmed; any divergence goes to roadmap §13
 
 #### T2.3.3 — Operator secrets
 - **What:** `secrets.yaml` (chmod 600), references by name, non-disclosure guarantees.
@@ -616,7 +621,7 @@ Inherits the F3 criterion (spec §12.3) with the RD-6 caveat:
 
 - [x] the "finding → verification" scenario runs through events (headless; T3.5.3)
 - [x] parallel `task()` calls work with **global** session limits (T3.5.1)
-- [x] the approval queue intercepts `destructive` calls and serves decisions (headless acceptance, T3.3.3; the UI modal — P4.3, RD-6)
+- [x] the approval queue intercepts `destructive` calls and serves decisions (headless acceptance, T3.3.3; the UI decision surface — P4.3, RD-6)
 - [x] the resume cycle: restarting the process restores interruptions and continues without losses (T3.3.3)
 - [x] arch §16 invariants No. 2, 3, 5, 6, 8, 10 are confirmed by tests
 
@@ -834,15 +839,23 @@ Inherits the F3 criterion (spec §12.3) with the RD-6 caveat:
 
 ## 8. Milestone 4 — "Operator Console" (F4)
 
-**Composition:** P4.1 TUI skeleton and facade · P4.2 information panels · P4.3 HITL modals (UI) and the F4 acceptance · P4.4 attack trees and masking.
+> **Superseded in part by M6 (post-v0.1).** The *layout* of this milestone — the
+> always-visible panel set, the HITL decision modal (`tui/approvals.py`) and the module
+> name of the plans panel — is replaced by the chat-centric console (spec D46, arch
+> §10): the decision surface is the pinned card (`tui/chat/approvals.py`, T6.3.4), the
+> plans module is `tui/panels/plan.py` (T6.4.3), the information surfaces are the 7+1
+> tabs (P6.4). The tasks below record what M4 delivered and verified at v0.1; the
+> annotations name the M6 change.
+
+**Composition:** P4.1 TUI skeleton and facade · P4.2 information panels · P4.3 the HITL decision UI and the F4 acceptance · P4.4 attack trees and masking.
 
 ### M4 · Definition of Done
 
 Inherits the F4 criterion (spec §12.3):
 
 - [x] **a complete session is driven from the TUI without CLI input** (T4.3.2)
-- [x] all 6 MVP panels work (D10): Chat, Swarm Activity, Findings & Endpoints, HITL Approvals, Attack Trees, Progress & Plans
-- [x] the HITL modals are modal for the operator but do not block the swarm; the FIFO queue is visible (T4.3.1)
+- [x] all six v0.1 information surfaces work (D10): Chat, Swarm Activity, Findings & Endpoints, HITL Approvals, Attack Trees, Progress & Plans *(the layout itself is superseded by M6 — the surfaces live on as the 7+1 tabs)*
+- [x] the HITL decision surface is modal for the operator but does not block the swarm; the FIFO queue is visible (T4.3.1; the pinned card since T6.3.4)
 - [x] the TUI receives data only through `SessionView` and `events.models` (arch §16 invariant 8)
 
 ---
@@ -866,7 +879,7 @@ Inherits the F4 criterion (spec §12.3):
 #### T4.1.2 — SwarmyTui (`tui/app.py`)
 - **What:** the Textual application skeleton: layout, workers, rendering.
 - **Where:** `src/swarmy/tui/app.py`.
-- **How:** a container of six panels (arch §10.1); the session loop — workers inside the Textual event loop (arch §2.2: the core knows nothing about Textual); rich markup (markdown, tables, trees); key bindings for panel navigation.
+- **How:** a container of the six v0.1 panels (arch §10.1 as of v0.1; the layout is redesigned in M6 — T6.2.2); the session loop — workers inside the Textual event loop (arch §2.2: the core knows nothing about Textual); rich markup (markdown, tables, trees); key bindings for panel navigation.
 - **Acceptance criteria:**
   - [x] the application starts on a real session; the stub panels are in place
   - [x] workers do not block the UI: rendering keeps ticking under an event flow (Textual harness test)
@@ -913,9 +926,9 @@ Inherits the F4 criterion (spec §12.3):
   - [x] the card opens evidence files (a test of presence and paths)
   - [x] raw values in the card versus masked ones in the feeds (difference test)
 
-#### T4.2.4 — Progress & Plans panel (`tui/panels/plans.py`)
+#### T4.2.4 — Progress & Plans panel (`tui/panels/plan.py`)
 - **What:** orchestrator todos and session statistics.
-- **Where:** `src/swarmy/tui/panels/plans.py`.
+- **Where:** `src/swarmy/tui/panels/plan.py` *(the M4 module was named `plans`; T6.4.3 renamed it, the DOM ids keep the `plans` spelling)*.
 - **How:** todos — L0 state; statistics: endpoints by status, findings by class/severity — from memory + journal through the facade (arch §10.1).
 - **Acceptance criteria:**
   - [x] the statistics reconcile with MemoryStore (cross-check test)
@@ -923,26 +936,26 @@ Inherits the F4 criterion (spec §12.3):
 
 ---
 
-### P4.3 · Phase "HITL modals and the queue (UI)" (F4)
+### P4.3 · Phase "HITL decision UI and the queue" (F4)
 
-**Goal:** the Approvals panel + the decision modal; the final F4 acceptance (RD-6).
+**Goal:** the Approvals panel + the decision surface (a modal at v0.1; the pinned card since M6 — T6.3.4); the final F4 acceptance (RD-6).
 **Dependencies:** P3.3 (ApprovalQueue), P4.1–P4.2.
 **Phase DoD:** the spec F4 criterion is met end-to-end.
 **Tasks:** T4.3.1–T4.3.2.
 
-#### T4.3.1 — Approvals panel and modal (`tui/approvals.py`)
+#### T4.3.1 — Approvals panel and the decision surface (M4: the modal)
 - **What:** a visible FIFO queue and the decision modal.
-- **Where:** `src/swarmy/tui/approvals.py`.
+- **Where:** `src/swarmy/tui/approvals.py` *(removed in M6: the card — `tui/chat/approvals.py`, the read-only tab — `tui/panels/approvals.py`, T6.3.4/T6.4.5)*.
 - **How:** the modal shows: the tool, `args_digest` (sanitized arguments), the active rule/profile, the gate source (profile / module / judge escalation / mode); decisions `approve` / `reject` / `edit` (an argument editing form); the modal is modal for the operator and **does not block the swarm** — the other subagents continue, their requests are queued; the decision → `ApprovalQueue.submit_decision` (arch §10.3).
 - **Acceptance criteria:**
   - [x] the queue displays N simultaneous requests; the decision is applied to the addressed request (harness test)
-  - [x] the swarm keeps working with the modal open (concurrency test)
+  - [x] the swarm keeps working with the decision surface open (concurrency test)
   - [x] the `edit` form validates the modified arguments (test)
 
 #### T4.3.2 — F4 acceptance
 - **What:** the spec criterion "a complete session is driven from the TUI without CLI input".
 - **Where:** `tests/integration/tui/test_full_session.py`.
-- **How:** a Textual harness scenario (Textual headless mode in CI): session start → fixture swarm activity → approve destructive through the modal → a chat command → check the journal and panels; closes the RD-6 caveat.
+- **How:** a Textual harness scenario (Textual headless mode in CI): session start → fixture swarm activity → approve destructive through the decision surface (the modal at v0.1; the card — T6.3.4) → a chat command → check the journal and panels; closes the RD-6 caveat.
 - **Acceptance criteria:**
   - [x] the F4 criterion is met end-to-end without CLI input
   - [x] the scenario is included in CI (headless Textual) and is stable
@@ -953,7 +966,7 @@ Inherits the F4 criterion (spec §12.3):
 
 **Goal:** interactive rendering of trees; a regression of the raw/masked boundary across the whole UI.
 **Dependencies:** P4.2 (the finding card for navigation); acceptance — on fixture tree data (RD-9).
-**Phase DoD:** all 6 MVP panels work (D10); masking is confirmed by an end-to-end scan.
+**Phase DoD:** all six v0.1 information surfaces work (D10); masking is confirmed by an end-to-end scan.
 **Tasks:** T4.4.1–T4.4.2.
 
 #### T4.4.1 — Attack Trees panel (`tui/panels/trees.py`)
@@ -984,7 +997,7 @@ Inherits the F5 and F6 criteria (spec §12.3):
 - [x] **demo session**: target → endpoints → XSS candidate → verification → tree node (T5.3.2)
 - [x] **`report.md` is generated from the F5 session** (T5.4.3)
 - [x] both modules are reference implementations of the spec §4 contract (dogfooding); adding a module requires no engine changes (invariant 9)
-- [x] v0.1 acceptance: installation from git, the CI matrix + Py3.15 are green, both coverage gates are active, the §14 checklist is closed
+- [x] v0.1 acceptance: installation from git, the CI matrix + Py3.15 are green, both coverage gates are active, the §15 checklist is closed
 
 ---
 
@@ -1113,7 +1126,7 @@ Inherits the F5 and F6 criteria (spec §12.3):
 
 **Goal:** packaging, documentation, full acceptance (D17: no PyPI, installation from git).
 **Dependencies:** P5.4 (all phase criteria are closed).
-**Phase DoD:** the §14 checklist is closed; the v0.1 tag.
+**Phase DoD:** the §15 checklist is closed; the v0.1 tag.
 **Tasks:** T5.5.1–T5.5.2.
 
 #### T5.5.1 — Packaging and user documentation
@@ -1127,18 +1140,425 @@ Inherits the F5 and F6 criteria (spec §12.3):
 
 #### T5.5.2 — Full v0.1 acceptance
 - **What:** a control run of all phase criteria F0–F6.
-- **Where:** `.github/workflows/ci.yml`, the §14 checklist of this document.
-- **How:** passing the §14 traceability checklist; CI is green on the matrix (4 platforms) + the Py3.15 job; both coverage gates are active; the `v0.1` release tag (no PyPI — D17).
+- **Where:** `.github/workflows/ci.yml`, the §15 checklist of this document.
+- **How:** passing the §15 traceability checklist; CI is green on the matrix (4 platforms) + the Py3.15 job; both coverage gates are active; the `v0.1` release tag (no PyPI — D17).
 - **Acceptance criteria:**
-  - [x] the §14 checklist is fully checked
+  - [x] the §15 checklist is fully checked
   - [x] the CI matrix + Py3.15 are green; both gates are active
   - [x] the `v0.1` tag; installation from git works
 
 ---
 
-## 10. Dependencies and execution order
+## 10. Milestone 6 — "Console redesign" (post-v0.1)
 
-### 10.1. Phase graph
+**Composition:** P6.1 core nudges and thread reads · P6.2 shell (tokens, layout, `f1`) · P6.3 chat column · P6.4 tabs · P6.5 tests, import-rule gate, docs.
+
+**Basis:** operator feedback on the v0.1 console (spec §13.3: D46 — chat-centric,
+7+1 tabs, responsive; D47 — the operator nudge path) and arch AD-11/AD-12/AD-13. The
+milestone is post-v0.1 (the v0.1 release is closed by M5) and keeps every v0.1
+criterion: the console still gets data only through `SessionView`, the swarm is never
+blocked by the UI, and both coverage gates stay where D22 put them.
+
+### M6 · Definition of Done
+
+- [x] **the console is chat-centric (D46):** the transcript is the inspected agent's
+  full context window; agent chips switch the inspected agent; the information surfaces
+  are the 7+1 tabs; `wide`/stacked regimes relayout by CSS without re-parenting
+  (AD-11); the decision modal is gone — `f1` and the Findings tab's read-only evidence viewer are the only modal screens (T6.2.2, T6.2.3, T6.3.1–T6.3.2, T6.4.7)
+- [x] **the operator can nudge a running delegation (D47, AD-12):** journal-first,
+  delivered at the subagent's next model call, the orchestrator informed, undelivered
+  nudges reported back, no `nudge_subagent` tool (T6.1.1, T6.3.3)
+- [x] HITL decisions are given on the pinned card in Chat and never block the swarm;
+  the Approvals tab is the read-only queue overview (T6.3.4, T6.4.5)
+- [x] `tests/unit/test_architecture.py` enforces the arch §2.5 rules for real — an
+  injected violation fails the gate — and pins the two `tools/` L0 wrappers (T6.5.1)
+- [x] both coverage gates are green with the new suites; `make lint` is green (T6.5.2,
+  T6.5.4) — *verified by the T6.5.4 gate run on a recreated `.venv`: unit 1179 passed,
+  92.46 % ≥ 85 % in one process; integration 77 passed, 71.88 % ≥ 70 %*
+- [x] spec (D46/D47), architecture (§10, §2.5, §3.1, AD-11/AD-12/AD-13), the userguides
+  (§6, EN and RU), AGENTS.md and SECURITY.md describe the console as implemented (T6.5.3)
+
+---
+
+### P6.1 · Phase "Core nudges and thread reads"
+
+**Goal:** the platform nudge path and the documented reads of every thread.
+**Dependencies:** P3.2 (the runtime, the correlation middleware), P3.5 (parallel delegations).
+**Phase DoD:** a nudge reaches a running subagent's next model call; every thread is
+readable while the swarm runs — through documented L0 reads only.
+**Tasks:** T6.1.1–T6.1.2.
+
+#### T6.1.1 — Operator nudge path (`core/nudges.py`)
+- **What:** `DelegationRegistry`, `NudgeInbox`, `NudgeMiddleware` and the
+  `Session.nudge_subagent(correlation_id, text)` seam (spec D47, arch §9.4, AD-12).
+- **Where:** `src/swarmy/core/nudges.py`; the wiring — `core/session.py` (the
+  seam, the journal row, the inbox, the orchestrator notification) and
+  `core/runtime.py` (the correlation middleware keeps the ledger and reports
+  undelivered nudges); the event — `events/models.py` (`SubagentNudgedPayload`).
+- **How:** journal-first (`SubagentNudged` before the inbox `put`); the inbox is
+  session-global and in-memory (not a storage engine); the middleware is the documented
+  L0 `AgentMiddleware.abefore_model` on every subagent (modules and the generalist) and
+  injects one `[operator nudge] …` `HumanMessage` per nudge before each model call; the
+  ledger answers "is this cid running?" fail-closed (`ValueError` on a completed or
+  unknown delegation, before anything is journaled); nudges left in the inbox at
+  delegation exit are appended to the `task()` ToolMessage and the `TaskCompleted`
+  digest; the orchestrator is notified in both cases; the nudge text is projected
+  (masking/budget/normalization, no untrusted wrapper — D25). No `nudge_subagent` tool.
+- **Acceptance criteria:**
+  - [x] a nudge to a running delegation is journaled first, lands in the inbox and is
+    injected as a `HumanMessage` before the subagent's next model call (unit)
+  - [x] a nudge to a completed or unknown delegation raises `ValueError` and journals
+    nothing (unit)
+  - [x] undelivered nudges are appended to the `task()` result and the
+    `TaskCompleted` digest; the orchestrator notification is queued in both cases (unit)
+  - [x] end-to-end over the real L0 contour: delivered while the delegation is still
+    running, and the undelivered path when the last model call is already in flight
+    (integration, `tests/integration/test_nudge_e2e.py`)
+
+#### T6.1.2 — Thread reads (`OrchestratorRuntime.thread_messages` / `subagent_messages`)
+- **What:** the documented reads behind the full context window — the orchestrator's
+  and every delegation's checkpointed messages, readable while the swarm runs.
+- **Where:** `src/swarmy/core/runtime.py`; the facade — `tui/state.py`
+  (`SessionView.thread_messages` / `subagent_threads` / `subagent_messages`, the
+  `MessageInfo`/`ThreadInfo` projections so the TUI never touches the L0 stack).
+- **How:** `aget_state` over the thread's config (the documented LangGraph read); the
+  delegation threads are listed from the checkpointer namespaces with their
+  `correlation_id`/`tool_call_id`/status; no private L0 API.
+- **Acceptance criteria:**
+  - [x] `thread_messages` returns exactly the checkpointed Human/AI/Tool messages of
+    the orchestrator thread; `subagent_messages(cid)` those of the delegation, `[]`
+    while its thread has no checkpoint (unit, `tests/unit/core/test_runtime_threads.py`)
+  - [x] both reads work mid-flight over the real contour (integration,
+    `tests/integration/runtime/test_thread_reads.py`)
+
+---
+
+### P6.2 · Phase "Shell: design tokens, layout, key reference"
+
+**Goal:** the console shell — palette, the two-regime layout, the focus model, `f1`.
+**Dependencies:** P4.1 (`SwarmyTui`, `TuiState`), P6.1.2 (the thread reads the chips
+switch between).
+**Phase DoD:** the console relayouts between `wide` and stacked without losing the
+draft, the scroll, the active tab or the inspected agent; every key is discoverable
+through `f1`.
+**Tasks:** T6.2.1–T6.2.3.
+
+#### T6.2.1 — Design tokens (`tui/theme.py`, `tui/styles.tcss`)
+- **What:** the netprobe palette as one set of tokens (spec D46.6).
+- **Where:** `src/swarmy/tui/theme.py`, `src/swarmy/tui/styles.tcss`.
+- **How:** Python constants for the Rich renderables + the `swarmy-dark` Textual theme
+  (`register_swarmy_theme`) whose variables feed `$variables`; the stylesheet consumes
+  `$variables` only; the §6.8 red background stays a `render.py` Rich style.
+- **Acceptance criteria:**
+  - [x] the palette constants are pinned (the severity map, the traffic light); the
+    theme registers and becomes the active `App.theme` (unit, `tests/unit/tui/test_theme.py`)
+  - [x] `styles.tcss` contains no color literal (unit, `tests/unit/tui/test_theme.py`)
+
+#### T6.2.2 — The two-regime layout and the focus model (`tui/app.py`, `tui/state.py`)
+- **What:** `wide` (≥ 100×24: chat 1/3 + the tabbed block 2/3) and stacked
+  `narrow`/`short`; the CSS relayout; the focus cycle; the digit keys (t622).
+- **Where:** `src/swarmy/tui/app.py`, `src/swarmy/tui/state.py`
+  (`LayoutMode`, `layout_mode_for`, `shown_tabs`), `src/swarmy/tui/styles.tcss`.
+- **How:** Textual breakpoints put `-wide`/`-narrow`/`-short` on the screen;
+  `_apply_layout` toggles the body's layout classes and adds/removes the Chat tab in the
+  strip — no `move_child`; `SwarmyScreen` carries `tab`/`shift+tab` (the cycle chat
+  input → agents → tabs → panel, the pinned card last), `ctrl+←`/`ctrl+→`,
+  `ctrl+t`/`ctrl+shift+t`, `f1`; the App carries `1`–`8` and `ctrl+q`; any printable
+  key routes to the composer; the footer carries the hints.
+- **Acceptance criteria:**
+  - [x] both regimes render from one DOM: wide shows the chat column + the right block,
+    stacked shows the strip with the Chat tab (harness, `tests/unit/tui/test_app_layout.py`)
+  - [x] a resize across the breakpoints keeps the draft, the transcript scroll, the
+    active tab and the inspected agent (harness)
+  - [x] `1`–`8` land on the tab's typing target; `ctrl+←`/`ctrl+→` keep the typing
+    focus; `tab`/`shift+tab` walk the visible stops (harness)
+  - [x] `layout_mode_for` and the stylesheet breakpoints are one rule (unit,
+    `tests/unit/tui/test_state.py`)
+
+#### T6.2.3 — The `f1` key reference (`tui/help.py`)
+- **What:** `HelpModal` and the `KEYS` registry (t623).
+- **Where:** `src/swarmy/tui/help.py`.
+- **How:** a `ModalScreen` with the `global` / `chat` / `tabs` sections and the keys of
+  the active tab + an about line (version, profile, mode); it swallows every key but
+  `f1`/`esc`/`ctrl+q`; the session keeps running under it.
+- **Acceptance criteria:**
+  - [x] `KEYS` covers every tab id of `TAB_IDS`; `sections()` never shows a table
+    twice; the registry strings are markup-escaped (unit, `tests/unit/tui/test_help.py`)
+  - [x] the modal swallows a digit typed over it and lets `ctrl+q` through (unit)
+  - [x] the worker keeps folding batches while the modal is open (harness)
+
+---
+
+### P6.3 · Phase "Chat column"
+
+**Goal:** the transcript as the full context window, the agent chips, the composer
+with nudge mode, the pinned HITL card.
+**Dependencies:** P6.1 (the thread reads, the nudge seam), P6.2 (the shell).
+**Phase DoD:** the operator reads any agent's full thread, switches with one key,
+nudges a running delegation from the composer and decides HITL requests without
+leaving the chat.
+**Tasks:** T6.3.1–T6.3.4.
+
+#### T6.3.1 — Transcript: the full context window (`tui/chat/transcript.py`)
+- **What:** `ThreadProjector` → `ChatEntry` rows; the incremental `Transcript`
+  container (t631).
+- **Where:** `src/swarmy/tui/chat/transcript.py`, `src/swarmy/tui/panels/chat.py`.
+- **How:** operator/AI markdown, collapsed tool lines with the budgeted result,
+  collapsed reasoning, nudges (yellow), system lines (red); §6.8 spans verbatim on a
+  red background; pending operator messages appended from the feed; the longest
+  unchanged prefix reconciliation; the tail window and the bottom anchor.
+- **Acceptance criteria:**
+  - [x] the projection covers every message kind (operator, AI, tool call + result,
+    reasoning, nudge, system) and the `task` call label/duration (unit,
+    `tests/unit/tui/chat/test_transcript.py`)
+  - [x] re-rendering keeps the widgets of the unchanged prefix and their expansion
+    state; only the tail window is mounted (unit)
+  - [x] §6.8 untrusted spans render as a red background, never as markup (unit)
+
+#### T6.3.2 — Agent strip (`tui/chat/agents.py`)
+- **What:** one chip per transcript source (t632).
+- **Where:** `src/swarmy/tui/chat/agents.py`; `TuiState.agent_chips` /
+  `selected_agent` / `selected_delegation` in `tui/state.py`.
+- **How:** the orchestrator + every delegation in `TaskRequested` order, numbered per
+  subagent type; live / finished / pending-approval badges; a click posts
+  `AgentSelected`; `ctrl+t`/`ctrl+shift+t` cycle; the app owns the selection.
+- **Acceptance criteria:**
+  - [x] the chip set mirrors the ledger (`crawler #1`, `crawler #2` as two chips) and
+    rebuilds only when the set changes (unit, `tests/unit/tui/chat/test_agents.py`)
+  - [x] `ctrl+t` / `ctrl+shift+t` cycle the chips from any focus and switch the
+    transcript (harness, `tests/unit/tui/test_app_harness.py`)
+
+#### T6.3.3 — Composer and nudge mode (`tui/chat/input.py`)
+- **What:** the multi-line composer, the history, nudge mode.
+- **Where:** `src/swarmy/tui/chat/input.py`; `InputHistory` in `tui/state.py`.
+- **How:** `enter` submits, `shift+enter`/`ctrl+j` newline, `↑`/`↓` history at the
+  draft edges, `escape` leaves; with a delegation chip selected — the warning frame,
+  `enter` → `SessionView.nudge_subagent`, `escape` back to the orchestrator; a finished
+  delegation disables the field.
+- **Acceptance criteria:**
+  - [x] the keys behave as listed; the history is owned by `TuiState` (unit,
+    `tests/unit/tui/chat/test_input.py`)
+  - [x] nudge mode routes `enter` to `nudge_subagent(cid, text)` and `escape` to the
+    orchestrator; a finished delegation disables the field (unit)
+  - [x] the facade seam `SessionView.nudge_subagent` reaches `Session.nudge_subagent`
+    (unit, `tests/unit/tui/test_state.py`)
+
+#### T6.3.4 — The pinned HITL card (`tui/chat/approvals.py`)
+- **What:** `ApprovalCard` — the FIFO head above the composer, replacing the M4 modal
+  (t634; spec D46.7).
+- **Where:** `src/swarmy/tui/chat/approvals.py`; the app's serving —
+  `tui/app.py` (`SessionView.submit_decision`, the focus parking, the toast).
+- **How:** `approval 1 of N pending`, the tool + key argument, the gate origin, the
+  rule/profile, the request id, the sanitized `args_digest`; `Approve` / `Edit` /
+  `Reject`; `Edit` — an inline JSON field validated before posting; `ApprovalDecision`
+  (D9) → `submit_decision`; busy/settle re-entrancy (F-21); the card is the last focus
+  stop and never steals the typing focus; the toast per repaint that brought new
+  requests.
+- **Acceptance criteria:**
+  - [x] the card shows the FIFO head and moves to the next head after a served
+    decision; an empty queue hides it (unit, `tests/unit/tui/chat/test_approval_card.py`)
+  - [x] the edit form validates JSON; invalid input keeps the card and shows the
+    error (unit)
+  - [x] busy/settle: a repeated press cannot submit the same request twice (unit)
+  - [x] the Approvals tab hands over to the card in Chat and lands the focus on it
+    (harness, `tests/unit/tui/test_app_harness.py`)
+
+---
+
+### P6.4 · Phase "Tabs"
+
+**Goal:** the seven information tabs and the dirty-tab model.
+**Dependencies:** P6.2 (the strip, `TuiState.tabs`), P6.3 (the chat column the tabs
+sit beside), P4.2/P4.4 (the M4 panels they evolve).
+**Phase DoD:** every surface has its tab; a hidden tab is never repainted and is
+rendered once on activation; the former Findings & Endpoints panel is two tabs; the
+plans module is renamed.
+**Tasks:** T6.4.1–T6.4.7.
+
+#### T6.4.1 — Activity tab (`tui/panels/activity.py`)
+- **What:** the feed with type filters, the delegation table with a cursor, the
+  approvals line.
+- **Where:** `src/swarmy/tui/panels/activity.py`.
+- **How:** incremental feed append; the filter chips (all/http/task/guardrail/memory);
+  the `task()` table keyed by `correlation_id`; the cursor follows its row across
+  refreshes.
+- **Acceptance criteria:**
+  - [x] the feed appends only new envelopes; the filters rebuild from the panel's
+    line cache (unit, `tests/unit/tui/panels/test_activity.py`)
+  - [x] the delegation table matches the journal pairs and keeps the cursor (unit)
+
+#### T6.4.2 — Findings and Endpoints tabs (`tui/panels/findings.py`, `tui/panels/endpoints.py`)
+- **What:** the M4 Findings & Endpoints panel split into two tabs (t642).
+- **Where:** `src/swarmy/tui/panels/findings.py`, `src/swarmy/tui/panels/endpoints.py`.
+- **How:** Findings — the severity-sorted table, the raw card, the evidence viewer
+  (`v`, unmasked file read, `left`/`right`, `escape`); Endpoints — the snapshot
+  projection with status / out-of-scope filter chips and the detail card.
+- **Acceptance criteria:**
+  - [x] the finding card opens the raw values and the evidence viewer reads the file
+    unmasked; the tab label carries the count (unit,
+    `tests/unit/tui/panels/test_findings.py`)
+  - [x] the endpoint filters narrow the table without I/O; the detail card follows the
+    cursor (unit, `tests/unit/tui/panels/test_endpoints.py`)
+
+#### T6.4.3 — Plan tab: the module rename (`tui/panels/plan.py`)
+- **What:** the Progress & Plans panel becomes the Plan tab; the module is renamed
+  `plan.py`.
+- **Where:** `src/swarmy/tui/panels/plan.py` (the former `plans` module is removed).
+- **How:** the module and the class carry the `plan` name; the DOM ids keep the
+  `plans` spelling (`panel-plans`, `#plans-todos`, `#plans-stats`) so the strip, the
+  digit keys and the stylesheet are untouched; todos + statistics as in M4.
+- **Acceptance criteria:**
+  - [x] the former `plans` module no longer exists; the tab renders under the `plans` DOM
+    id (unit, `tests/unit/tui/panels/test_plan.py`)
+  - [x] the live delegation plan shows while there are no todos (unit)
+
+#### T6.4.4 — Attack Trees tab (`tui/panels/trees.py`)
+- **What:** the tree with `space`/`enter` and the node → finding card transition into
+  the Findings tab (t644).
+- **Where:** `src/swarmy/tui/panels/trees.py`.
+- **How:** `space` is a priority binding (the type-anywhere router would otherwise
+  type it into the draft); `NodeActivated` fires only on `enter`/click, never on a
+  cursor move; `TabSwitchRequested` + `FindingCardRequested` for a finding node.
+- **Acceptance criteria:**
+  - [x] `space` toggles without moving the focus to the composer; a cursor move opens
+    nothing (unit, `tests/unit/tui/panels/test_trees.py`)
+  - [x] `enter` on a finding node switches to Findings and opens that finding's card
+    on its own row (unit, `tests/unit/tui/panels/test_findings.py`)
+
+#### T6.4.5 — Approvals tab (`tui/panels/approvals.py`)
+- **What:** the read-only FIFO overview with the count badge.
+- **Where:** `src/swarmy/tui/panels/approvals.py`.
+- **How:** rebuilt only when the queue snapshot changed; the cursor follows its row
+  key; `enter` posts `ApprovalCardRequested`; no modal.
+- **Acceptance criteria:**
+  - [x] the table rebuilds only on a changed queue and keeps the cursor (unit,
+    `tests/unit/tui/panels/test_approvals_tab.py`)
+  - [x] nothing in the tab opens a modal screen (unit)
+
+#### T6.4.6 — Session tab (`tui/panels/session.py`)
+- **What:** the session summary as one read-only table (t647).
+- **Where:** `src/swarmy/tui/panels/session.py`; `SessionView.session_summary()`.
+- **How:** target, scope, profile/mode, model, module roster, folder, uptime, limiter
+  counters + the journal event counter from `TuiState`; module text through the §6.8
+  renderer; rebuilt on a displayed change only.
+- **Acceptance criteria:**
+  - [x] the table renders the summary and the event counter; a module description is
+    rendered through the display projector (unit, `tests/unit/tui/panels/test_session_tab.py`)
+
+#### T6.4.7 — The dirty-tab model (`tui/state.py`, `tui/app.py`)
+- **What:** `TabState.stale` + `shown_tabs()` + `refresh_panels` / `_render_stale`.
+- **Where:** `src/swarmy/tui/state.py`, `src/swarmy/tui/app.py`.
+- **How:** only the shown tabs are repainted; a hidden tab is marked stale and
+  rendered exactly once on activation; a never-rendered tab is stale initially.
+- **Acceptance criteria:**
+  - [x] `shown_tabs()` is Chat + `right_tab` in wide and the single `active_tab`
+    stacked (unit, `tests/unit/tui/test_state.py`)
+  - [x] a hidden panel is not refreshed while hidden and is rendered once when its tab
+    is shown (harness, `tests/unit/tui/test_app_layout.py`)
+
+---
+
+### P6.5 · Phase "Import-rule gate, tests, documentation"
+
+**Goal:** the architecture gate is proven to bite; the new suites are under the
+coverage gates; the documents match the implementation.
+**Dependencies:** P6.1–P6.4.
+**Phase DoD:** `make lint` green, both coverage gates green, the documents synchronized.
+**Tasks:** T6.5.1–T6.5.4.
+
+#### T6.5.1 — Restoration of the import rules in `tests/unit/test_architecture.py`
+- **What:** the arch §2.5 gate enforced for real, plus the two `tools/` L0 wrappers.
+- **Where:** `tests/unit/test_architecture.py`.
+- **How:** `_module_name` mapped a file to its dotted name **without** the `swarmy.`
+  prefix (`tui/app.py` → `tui.app`), so no rule ever matched and the whole import-rule
+  test was a silent no-op — the prefix is restored; explicit rules for
+  `swarmy.tools.projector` and `swarmy.tools.errors` (`forbid_l0=False`, ahead of the
+  generic `swarmy.tools` rule, arch §2.5); a copy of the tree with one injected
+  violation per rule family must make the test fail (the gate is not a no-op), while
+  typing-only and intra-package imports keep it green.
+- **Acceptance criteria:**
+  - [x] `test_no_import_rule_violations` passes on the real tree (unit)
+  - [x] an injected violation per rule family makes the test fail; typing-only and
+    intra-package imports do not (unit — the meta test)
+
+#### T6.5.2 — Tests and coverage gates
+- **What:** the unit and integration suites of M6 under the D22 gates.
+- **Where:** `tests/unit/core/test_nudges.py`, `tests/unit/core/test_runtime_threads.py`,
+  `tests/unit/tui/**` (layout, help, theme, render, chat, panels),
+  `tests/integration/runtime/test_thread_reads.py`, `tests/integration/test_nudge_e2e.py`,
+  `tests/integration/tui/test_full_session.py`, `tests/helpers/fake_models.py`.
+- **How:** every task's ACs above are carried by named tests; the helpers grow
+  additively (`ScriptedChatModel.requests`, `SlowScriptedChatModel.slow_calls_started`).
+- **Acceptance criteria:**
+  - [x] the unit suite passes with `--cov-fail-under=85` (1178 passed, 92.55 %)
+  - [x] the integration suite passes with `--cov-fail-under=70` (77 passed, 71.92 %)
+
+#### T6.5.3 — Documentation synchronization
+- **What:** spec, architecture, roadmap, userguides, AGENTS.md, SECURITY.md.
+- **Where:** `docs/development/spec.md` (§9, §1.4/§12.3 post-MVP, D10 note, D46, D47),
+  `docs/development/architecture.md` (§2.3, §2.5, §3.1, §5.5, §7.3–§7.4, §9.4, §10,
+  §13.3–§13.4, §15.1, §16, §18, AD-11, AD-12, AD-13), `docs/development/roadmap.md` (this
+  milestone, §2, §11.1), `docs/userguide.md` §6 + §5.2/§7.4, `docs/userguide-ru.md`
+  the same, `AGENTS.md` (the TUI quick reference), `SECURITY.md` (the nudge-path rule).
+- **How:** direct edits; IDs continue the existing rows (D45 → D46/D47, AD-10 →
+  AD-11/AD-12/AD-13); English; the RU guide mirrors the EN one; SECURITY.md is edited
+  additively only (it carries other uncommitted work).
+- **Acceptance criteria:**
+  - [x] no stale description of the M4 layout remains in the documentation — the
+    always-visible panel grid, the former plans module name, the decision modal;
+    historical M4 tasks are annotated with the M6 change
+  - [x] `userguide.md` §6 and `userguide-ru.md` §6 carry the same sections and the
+    same key table; the SECURITY.md change touches no line it did not add
+
+#### T6.5.4 — The gate
+- **What:** `make check` (lock-check → sync → lint → test → smoke) is green with M6.
+- **Where:** the Makefile targets; CI.
+- **How:** run `make check` after T6.5.1–T6.5.3.
+- **Acceptance criteria:**
+  - [x] `make lint` (ruff strict + ty) passes
+  - [x] both suites pass with their gates (as in T6.5.2); `make lock-check` and
+    `make smoke` pass (`make check` RC = 0; `make smoke-py315` green on 3.15.2)
+
+---
+
+---
+
+> **Verification note (docs task, 2026-12-01).** `make lint` — green (ruff strict + ty).
+> Integration suite — 77 passed, coverage 71.92 % (gate 70 %). Unit suites — every file
+> green when run as its own group (`core/test_nudges.py` + `core/test_runtime_threads.py`
+> + `test_architecture.py`: 54; `tui/test_theme|help|state|render`: 52; `tui/chat` +
+> `tui/panels`: 194; `tui/test_app_harness`: 38; `tui/test_app_layout`: 17; the non-TUI
+> rest of `tests/unit`: 877); a single-process run of the whole `tests/unit` stalled once
+> under CPU contention on the operator machine (the desktop host at ~100 % CPU).
+>
+> **Verification note (gate task, 2026-12-01).** The `.venv` was recreated (`make sync`:
+> its console-script shebangs pointed at the old `swarmy2` path), then one `make check`
+> ran in CI order with RC = 0 — `lock-check` ✓, `sync` ✓, `lint` ✓, `test-unit` 1179
+> passed / 92.46 % in one process (3:50), `test-integration` 77 passed / 71.88 %,
+> `smoke` ✓ — and `make smoke-py315` is green (`swarmy 0.1.0` on Python 3.15.2). The
+> stall did not reproduce; the three items above are checked on that run (re-verified
+> after the final console polish: framed chat panel, header grid, card title).
+
+> **Verification note (code-review fixes, 2026-12-02).** Three independent read-only
+> review rounds over the whole M6 change (`git diff HEAD` + untracked) were fixed to
+> zero MUST FIX / zero SHOULD FIX on the next round each time; the last round's
+> follow-ups: the undelivered-nudge notice now **leads** the `task()` ToolMessage and
+> the `TaskCompleted` digest (every surface is §6.8-budgeted from its start — appended
+> last it was truncated away behind a result over 4 KB; unit test with a 6 KB result),
+> the `tab` cycle skips the transcript's collapsible row titles, `agent_chips()` is
+> resolved once per repaint, a disabled (finished-delegation) composer takes no typed
+> text and its hint names the working keys, the architecture gate lists every L0
+> distribution root `uv.lock` pins (pinned against the lock by test) and the default
+> row is pinned as the last rule, `SubagentNudged` is in the userguides' event table,
+> arch §2.5 lists the imports `guardrails.pipeline`/`modules.loader` really make, and
+> AD-13 is in every M6 summary. `make check` after the fixes: `lock-check` ✓, `sync` ✓,
+> `lint` ✓, `test-unit` 1203 passed / 92.56 % (4:24), `test-integration` 77 passed /
+> 71.80 %, `smoke` ✓ — RC = 0.
+
+
+## 11. Dependencies and execution order
+
+### 11.1. Phase graph
 
 ```
 P1.1 ─▶ P1.2 ─▶ P1.3 ─▶ P1.4 ─▶ P1.5 ──┐
@@ -1153,15 +1573,19 @@ P1.1 ─▶ P1.2 ─▶ P1.3 ─▶ P1.4 ─▶ P1.5 ──┐
         engine   policies                           │
                                                       ▼
         P4.1 ─▶ P4.2 ─▶ P4.3 ─▶ P4.4 ────────────────┤
-        facade/  panels  modals  trees+              │
-        CLI           +F4 acceptance masking         │
+        facade/  panels  HITL UI trees+             │
+        CLI           +F4 acceptance masking        │
                                                       ▼
-        P5.1 ─▶ P5.2 ─▶ P5.3 ─▶ P5.4 ─▶ P5.5
-        crawler  xss-    demo    report  release
-                 detector F5      F6      v0.1
+        P5.1 ─▶ P5.2 ─▶ P5.3 ─▶ P5.4 ─▶ P5.5 ────────┤
+        crawler  xss-    demo    report  release      │
+                 detector F5      F6      v0.1        │
+                                                      ▼
+        P6.1 ─▶ P6.2 ─▶ P6.3 ─▶ P6.4 ─▶ P6.5   (post-v0.1)
+        nudges/ shell   chat    tabs    gate+docs
+        threads
 ```
 
-### 10.2. Key cross-dependencies
+### 11.2. Key cross-dependencies
 
 | Phase | Depends on | What it consumes |
 |---|---|---|
@@ -1184,18 +1608,26 @@ P1.1 ─▶ P1.2 ─▶ P1.3 ─▶ P1.4 ─▶ P1.5 ──┐
 | P5.3 | P5.1–P5.2, P3.2, P4.4 | modules, the tree_proposal policy, the trees panel |
 | P5.4 | P5.3 | demo session data |
 | P5.5 | P5.4 | all F0–F6 criteria |
+| P6.1 | P3.2, P3.5 | the correlation middleware, `task()` delegations, the runtime graph reads |
+| P6.2 | P4.1, P6.1.2 | `SwarmyTui`/`TuiState`; the thread reads the chips switch between |
+| P6.3 | P6.1, P6.2 | `Session.nudge_subagent`, the thread reads; the shell (strip, focus cycle) |
+| P6.4 | P6.2, P6.3, P4.2, P4.4 | `TuiState.tabs`/the strip; the chat column; the M4 panels |
+| P6.5 | P6.1–P6.4 | everything above |
 
-### 10.3. Allowed parallelism
+### 11.3. Allowed parallelism
 
 - **Within M1:** T1.2.1 (models) and T1.3.1 (payload models by id — after the models are fixed) start in parallel; P1.4 does not start until T1.3.1.
 - **Within M2:** T2.3.1 (projection steps as pure functions) runs in parallel with T2.2.2–T2.2.4; the hookup — T2.3.2.
 - **Within M3:** T3.1.4 (prompt) and T3.1.1 (config) are parallel after the T3.1.3 skeleton; T3.4.1–T3.4.2 (the judge on mocks) run in parallel with T3.3.2 after T3.3.1.
 - **Within M4:** the T4.2.1–T4.2.4 panels are independent after T4.1.1.
 - **Within M5:** T5.1.1 and T5.2.1 (module skeletons) are parallel.
+- **Within M6:** P6.1 runs independently of P6.2 (P6.2.1–P6.2.2 need only P4.1); the
+  T6.4.1–T6.4.6 tabs are independent after P6.2; T6.3.1 and T6.3.2 are parallel after
+  P6.1.2.
 
 ---
 
-## 11. Risks and mitigations
+## 12. Risks and mitigations
 
 | # | Risk | Phase | Mitigation |
 |---|---|---|---|
@@ -1205,14 +1637,14 @@ P1.1 ─▶ P1.2 ─▶ P1.3 ─▶ P1.4 ─▶ P1.5 ──┐
 | R4 | The single-writer runtime (AD-8) narrows the orchestrator's throughput at step boundaries | P3.2 | measured in T3.5.1; notifications — a coalescing queue; if problems arise — a revision (as in D19: "revisit if target pressure becomes a problem") |
 | R5 | Serialization of the records of three subsystems in one SQLite (AD-6) under a parallel swarm | P3.5 | `busy_timeout` + WAL are already in place; the concurrency integration tests (T3.5.1) as a minimal load run |
 | R6 | The D22 thresholds (unit 85%) slow down early iterations | P1.5 | the threshold activates at the end of M1 (T1.5.6), when the core is already covered; exceptions — only spot ones |
-| R7 | HITL modals in Textual: contention between the UI thread and the swarm's workers | P4.3 | all the queue logic is tested headless in P3.3; the UI is a thin layer over ApprovalQueue (T4.3.1) |
+| R7 | The HITL decision surface in Textual: contention between the UI thread and the swarm's workers | P4.3, P6.3.4 | all the queue logic is tested headless in P3.3; the UI is a thin layer over ApprovalQueue (T4.3.1 → the pinned card, T6.3.4); the busy/settle guard against double submits (F-21) |
 | R8 | Mermaid rendering of trees in the report is limited by the renderers (arch §19.4) | P5.4 | choosing a compatible syntax subset in T5.4.2; text rendering — the fallback |
 | R9 | Uncertainty about the "verifier" of the demo scenario | P5.3 | resolved by RD-5: repeated delegation of xss-detector + the platform `update_finding_status`; no separate module is introduced |
 | R10 | Operator secrets on Windows: chmod 600 is not applicable | P2.3 | a POSIX test + a documented Windows limitation (T2.3.3); masking is the primary guarantee, permissions are an additional one |
 
 ---
 
-## 12. Open implementation questions (mapped to phases)
+## 13. Open implementation questions (mapped to phases)
 
 From arch §19 — clarified as the phases progress against the deepagents pin (the D18 procedure); there are no new blocking questions:
 
@@ -1227,7 +1659,7 @@ Planning ambiguities resolved by this document: RD-1–RD-9 (§4). If the implem
 
 ---
 
-## 13. Post-MVP and reserved extension points
+## 14. Post-MVP and reserved extension points
 
 Out of scope for v0.1 (spec §1.4, §12.3) — in the order they appear after the release:
 
@@ -1237,13 +1669,14 @@ Out of scope for v0.1 (spec §1.4, §12.3) — in the order they appear after th
 - **proxy integration** (Burp/mitm);
 - **headless mode** without a TUI — `swarmy.core` already knows nothing about Textual (arch §2.2), the `SessionView` facade is ready (T4.1.1);
 - **an attack tree correlation engine**;
-- **non-HTTP evidence** — `screenshot`/`har`/`grpc_file`: the values are already reserved in `EvidenceKind` without schema migrations (D20).
+- **non-HTTP evidence** — `screenshot`/`har`/`grpc_file`: the values are already reserved in `EvidenceKind` without schema migrations (D20);
+- **background delegations** — a delegation outliving the operator's turn (D47): nudges reach a running delegation from v0.1 on, the orchestrator keeps waiting for the `task()` result.
 
 The extension points reserved in v0.1 keep Post-MVP additive: the `EvidenceKind` enum (D20), the `SearchIndex` interface (arch §4.5), `action: review/allow` in the guardrail DSL (v0.1 — only `block`, arch §6.6), the `metadata.include_tools` of skills (arch §8.6), MCP servers via the session config (arch §12.1).
 
 ---
 
-## 14. Traceability and v0.1 acceptance checklist
+## 15. Traceability and v0.1 acceptance checklist
 
 The mapping of the spec §12.3 phases onto the roadmap phases and the tasks that carry the criteria:
 
@@ -1252,7 +1685,8 @@ The mapping of the spec §12.3 phases onto the roadmap phases and the tasks that
 | F0 | `pip install -e .` + `swarmy --help` on all platforms | P1.1 | T1.1.1–T1.1.5 |
 | F1 | Core unit tests are green; the unit gate ≥ 85% in CI (D22); a stub module loads | P1.2–P1.5 | T1.5.5 (stub), T1.5.6 (gate) |
 | F2 | Echo app: out-of-scope is blocked, evidence is written, budgets/masking work; the integration gate ≥ 70% | P2.1–P2.4 | T2.4.2 (scenarios), T2.4.3 (gate) |
-| F3 | The "finding → verification" scenario through events; parallel `task()` with global limits; HITL intercepts destructive, the queue works | P3.1–P3.5 | T3.5.3 (scenario), T3.5.1 (parallelism), T3.3.3 (queue, headless; the modal — T4.3.1, RD-6) |
+| F3 | The "finding → verification" scenario through events; parallel `task()` with global limits; HITL intercepts destructive, the queue works | P3.1–P3.5 | T3.5.3 (scenario), T3.5.1 (parallelism), T3.3.3 (queue, headless; the decision surface — T4.3.1, RD-6) |
+| — (post-v0.1) | M6 console redesign: the nudge path and the chat-centric console (spec D46/D47, arch AD-11/AD-12/AD-13) | P6.1–P6.5 | T6.1.1–T6.5.4 |
 | F4 | A complete session is driven from the TUI without CLI input | P4.1–P4.4 | T4.3.2 |
 | F5 | Demo session: target → endpoints → XSS candidate → verification → tree node | P5.1–P5.3 | T5.3.2 |
 | F6 | `report.md` is generated from the F5 session | P5.4 | T5.4.3 |

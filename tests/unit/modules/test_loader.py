@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from swarmy.core.nudges import NudgeMiddleware
 from swarmy.events.models import EVENT_TYPES, EventRegistry
 from swarmy.guardrails.pipeline import GuardrailMiddleware
 from swarmy.modules import loader as loader_module
@@ -180,10 +181,13 @@ def test_valid_module_loads_with_exact_subagent_keys(tmp_path: Path) -> None:
     assert tool_names == {"memory_probe", "good_probe"}  # platform + module tools (arch §6.1)
     middleware = module.subagent["middleware"]
     assert isinstance(middleware, list)
-    assert len(middleware) == 3
+    assert len(middleware) == 4
     assert isinstance(middleware[0], GuardrailMiddleware)  # pre-tool-call gate (arch §6.5)
     assert isinstance(middleware[1], ProjectorMiddleware)  # post-tool-call §6.8 (T2.3.2)
-    assert isinstance(middleware[2], ToolErrorFeedbackMiddleware)  # tool-body failures → feedback
+    assert isinstance(
+        middleware[2], NudgeMiddleware
+    )  # operator nudges before each model call (§9.4)
+    assert isinstance(middleware[3], ToolErrorFeedbackMiddleware)  # tool-body failures → feedback
     assert module.subagent["interrupt_on"] == {"memory_probe": False, "good_probe": True}
     assert module.subagent["skills"] == []
     assert module.subagent["response_format"] is None
@@ -719,9 +723,7 @@ def test_builtin_scan_edge_cases(tmp_path: Path) -> None:
     assert loader_module._builtin_module_dirs(empty) == []
 
 
-def test_empty_builtin_root_fails_fast(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_empty_builtin_root_fails_fast(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An empty built-in directory is a fail-fast load problem with a clear message."""
     empty = tmp_path / "agents"
     empty.mkdir()

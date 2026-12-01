@@ -107,10 +107,11 @@ Additional layer rules:
 | `GuardrailPipeline` | `guardrails/pipeline.py` | pre-tool-call pipeline: 3 layers + judge (§6.5) | rules of all layers |
 | `LlmJudge` | `guardrails/judge.py` | asynchronous second look (§6.7) | judge model config |
 | `ContextProjector` | `tools/projector.py` | LLM-context sanitization (§6.8, D21) | budgets, secret patterns |
+| `DelegationRegistry` / `NudgeInbox` / `NudgeMiddleware` | `core/nudges.py` | the operator nudge path (§9.4, AD-12): the live `task()` ledger, the session-global in-memory mailbox, the L0 before-model injection hook on every subagent | the inbox (in-memory only — not a storage engine) |
 | `ModuleLoader` | `modules/loader.py` | module scanning/validation, SubAgent dict assembly | `agents/` directories |
 | `ModuleRegistry` | `modules/registry.py` | module names, `events` check against the registry | module registry |
 | `ReportGenerator` | `report/generator.py` | `generate_report`: jinja2 → `report.md` (§11) | template, memory queries |
-| `SwarmyTui` | `tui/app.py` | 6 panels, HITL modals, bus subscription | UI state |
+| `SwarmyTui` | `tui/app.py` | the chat-centric console (§10): two layout regimes, 7+1 tabs, the focus cycle and the global keys; the session loop as a worker | UI state (through `TuiState`) |
 
 ### 2.4. Data flow
 
@@ -147,15 +148,26 @@ tools and the guardrail pipeline. Modules do not access these subsystems directl
 |---------|---------|-----------------|
 | `swarmy.memory.models` | pydantic | any swarmy packages — **leaf module** |
 | `swarmy.events.models` | `memory.models`, pydantic | `core`, `tui`, L0 |
-| `swarmy.events.{bus,journal,emit}` | `events.models`, `core.database` | `tui` |
+| `swarmy.events` (the package `__init__` — boundary-safe re-exports) and `events.{bus,journal,emit}` | `events.*`, `core.database` | everything else, `tui`, L0 |
 | `swarmy.memory.{store,schema,search}` | `memory.models`, `core.database` | `events`, `tools`, `tui` |
 | `swarmy.tools.*` | `memory.models`, `events.*`, `guardrails.models` | `core`, `modules`, `tui` |
-| `swarmy.guardrails.*` | `tools.scope`, `tools.limits`, `events.models` | `memory.store` (models only), `tui` |
-| `swarmy.modules.*` | `guardrails.pipeline`, `events.models`, `tools.registry` | `core.engine`, `tui` |
-| `swarmy.core.*` | all L1 packages (except `tui`, `report`) | `swarmy.tui` |
+| `swarmy.guardrails.*` | `tools.scope`, `tools.limits`, `tools.projector` (the pipeline's masked args digests, §6.8), `events.models` | `memory.store` (models only), `tui` |
+| `swarmy.modules.*` | `guardrails.pipeline`, `guardrails.dsl`, `guardrails.models`, `events.models`, `tools.registry`, `tools.projector`, `tools.errors` (the two documented L0 wrappers it assembles onto every subagent), `core.nudges` (the per-subagent `NudgeMiddleware` hook, §9.4) | `core.engine`, `tui` |
+| `swarmy.core.*` | all L1 packages (except `tui`, `report`) | `swarmy.tui`, `swarmy.cli` (the interface layer never reaches back down) |
 | `swarmy.report` | `memory.store` (read-only) | `core`, `tools`, `tui` |
-| `swarmy.tui` | `core` (only the `SessionView` facade, §10.2), `events.models` | L0 |
+| `swarmy.tui` | `core.session` (only the `SessionView` facade, §10.2), `events.models`, `memory.models` (the leaf) | L0, every other `core` module |
 | `swarmy.cli` | `core`, `tui` | — |
+
+Two modules in `tools/` are **documented L0 wrappers** and the one exception to the
+`tools.*` row's L0 ban: `tools/projector.py` (`ProjectorMiddleware` on the post-tool-call
+hook, §6.8) and `tools/errors.py` (`ToolErrorFeedbackMiddleware` — a recoverable failure
+of a tool body reaches the model as an error `ToolMessage` instead of aborting the run;
+the innermost swarmy middleware, control-flow exceptions such as `GraphBubbleUp`
+propagate unchanged). Both import the L0 middleware base classes but **no** swarmy
+package beyond the row's allowlist — the same status as `guardrails/pipeline.py`.
+`tests/unit/test_architecture.py` pins them with explicit rules (`forbid_l0=False`)
+ahead of the generic `swarmy.tools` rule; for the rest of the package the generic rule
+holds: a tool is not a middleware.
 
 Consequences (invariants, §16):
 
@@ -195,6 +207,7 @@ swarmy2/
 │       │   ├── engine.py           # Engine: create_deep_agent, checkpointer (§9.1)
 │       │   ├── runtime.py          # OrchestratorRuntime: loops, single-writer (§9.2)
 │       │   ├── hitl.py             # ApprovalQueue, profiles → interrupt_on (§7)
+│       │   ├── nudges.py           # DelegationRegistry, NudgeInbox, NudgeMiddleware — the nudge path (§9.4)
 │       │   ├── prompts.py          # orchestrator system prompt, notification templates
 │       │   └── skills.py           # skills containers: resolve/validate the orchestrator's; the read-only composite (orchestrator + module routes, §8.6)
 │       ├── events/
@@ -212,7 +225,8 @@ swarmy2/
 │       │   ├── scope.py            # ScopeRegistry (§6.3)
 │       │   ├── limits.py           # ResourceLimiter (§6.4)
 │       │   ├── platform.py         # session_info, memory_* wrappers (§6.1)
-│       │   ├── projector.py        # ContextProjector + ProjectorMiddleware (§6.8)
+│       │   ├── projector.py        # ContextProjector + ProjectorMiddleware (§6.8) — L0 wrapper (§2.5)
+│       │   ├── errors.py           # ToolErrorFeedbackMiddleware: tool-body failures → model feedback — L0 wrapper (§2.5)
 │       │   └── http/
 │       │       ├── client.py       # SwarmyHttpClient (§6.2)
 │       │       ├── models.py       # RequestSpec, ResponseRecord
@@ -234,15 +248,26 @@ swarmy2/
 │       │   └── templates/
 │       │       └── report.md.j2    # jinja2 report template
 │       └── tui/
-│           ├── app.py              # SwarmyTui: layout, workers (§10)
-│           ├── state.py            # TuiState + SessionView (facade)
-│           ├── approvals.py        # HITL queue panel + modals
+│           ├── app.py              # SwarmyTui: the two-regime layout (CSS relayout), focus cycle, global keys, the worker (§10.1)
+│           ├── theme.py            # design tokens: the netprobe palette, the swarmy-dark Textual theme (§10.1)
+│           ├── styles.tcss         # the shared stylesheet: $variables only, the layout classes of the body grid (§10.1)
+│           ├── help.py             # the f1 key reference: the KEYS registry + HelpModal (§10.1)
+│           ├── render.py           # §6.8 display renderer: untrusted markers → red background (§6.8)
+│           ├── state.py            # TuiState (regime, tabs/TabState, selections, input history) + SessionView (facade) (§10.2)
+│           ├── chat/
+│           │   ├── transcript.py   # ThreadProjector → ChatEntry rows; the incremental Transcript container (§10.2)
+│           │   ├── agents.py       # the agent strip: one chip per transcript source (§10.2)
+│           │   ├── input.py        # ChatInput: the composer, message history, nudge mode (§10.2)
+│           │   └── approvals.py    # ApprovalCard: the pinned HITL decision card (§10.3)
 │           └── panels/
-│               ├── chat.py         # Chat
-│               ├── activity.py     # Swarm Activity
-│               ├── findings.py     # Findings & Endpoints
+│               ├── chat.py         # Chat panel: the ChatColumn (transcript + agent strip + composer + card)
+│               ├── activity.py     # Activity: journal feed, delegation table, approvals line
+│               ├── findings.py     # Findings: the table, the raw finding card, the evidence viewer
+│               ├── endpoints.py    # Endpoints: the endpoint map with filters
 │               ├── trees.py        # Attack Trees
-│               └── plans.py        # Progress & Plans
+│               ├── plan.py         # Plan: todos + statistics (DOM ids keep the "plans" spelling)
+│               ├── approvals.py    # Approvals: the read-only FIFO overview
+│               └── session.py      # Session: the session summary
 ├── agents/                         # built-in modules: crawler, xss-detector (§8.7)
 │   ├── crawler/
 │   │   ├── AGENT.md
@@ -619,6 +644,7 @@ checkpointer + unread journal tail".
 | `GuardrailBlocked` | platform | `GuardrailBlockedPayload` | TUI, runtime, judge |
 | `OutboundSecretWarn` | platform | `OutboundSecretWarnPayload` (`{tool_name, request_id, secret_names, locations}`) | journal (audit only: append without fan-out) |
 | `TaskRequested` / `TaskCompleted` | platform/orchestrator | `{correlation_id, subagent, status, summary_digest}` | TUI, runtime |
+| `SubagentNudged` | platform | `SubagentNudgedPayload` (`{correlation_id, subagent, nudge_digest, origin, status}`) — the operator nudged a running delegation (arch §9.4); `nudge_digest` is projected like `OperatorMessage.text_digest` (trusted operator stream, no untrusted wrapper) | TUI |
 | `OperatorMessage` | platform (TUI) | `{text_digest}` | runtime |
 | `OperatorDecision` | platform (TUI) | `{request_id, decision: approve\|edit\|reject, edited_args_digest?}` | runtime, hitl |
 
@@ -968,15 +994,24 @@ in the chat → the platform rebuilds the gates → an event to the journal.
 
 - Polls the graph state (`snapshot.interrupts`) and maintains a FIFO queue of
   `ApprovalRequest{request_id, interrupt_id, tool, args_digest, rule/profile, origin}`.
-  `args_digest` — a sanitized projection of the arguments (§6.8) — what the operator sees.
+  `args_digest` — a sanitized projection of the arguments (§6.8 masking/budget/
+  normalization) — what the operator sees. The session sanitizer passes
+  `mark_untrusted=False`: the digest is operator-facing only (never model-bound), so
+  it stays parseable JSON — the card's `Edit` form is prefilled from it and its key
+  argument headlines the card — while the pipeline's judge-bound digest keeps the
+  untrusted wrapper (arguments may echo target content). A digest the byte budget cut
+  does not round-trip; the card then refuses `Edit` (ASI09: a `{}` prefill would make
+  the typed fragment the whole argument set on save) and the operator approves or
+  rejects as is.
 - Judge escalations (`escalate_hitl`, §6.7) enter the same queue with the
   `origin="judge"` marker.
 - `submit_decision(request_id, decision, edited_args?)` → `Command(resume={interrupt_id:
   decision})` into the graph; with `edit` — substituting the edited arguments; the decision
   is published as `OperatorDecision` and lands in the journal.
-- The queue is visible in the TUI (HITL Approvals panel); the decision modal is modal for
-  the operator but **does not block** the rest of the swarm: other subagents keep working,
-  their own interrupts queue up (spec §9.2).
+- The queue is visible in the TUI (the Approvals tab and the Activity line); the
+  decision surface is the **pinned approval card** in the Chat column (§10.3) — it
+  is modal for the operator's attention but **does not block** the rest of the swarm:
+  other subagents keep working, their own interrupts queue up (spec §9.2).
 
 ### 7.4. Decision Flow
 
@@ -984,7 +1019,7 @@ in the chat → the platform rebuilds the gates → an event to the journal.
 subagent calls a tool (class verify)
   └▶ HumanInTheLoopMiddleware: interrupt → the graph is stopped at the call point
        └▶ the checkpointer saves the state (SQLite)
-            └▶ ApprovalQueue notices the interrupt → FIFO → TUI modal
+            └▶ ApprovalQueue notices the interrupt → FIFO → the pinned HITL card in the Chat column (§10.3)
                  └▶ operator: approve / reject / edit
                       └▶ submit_decision → Command(resume) → the graph continues
                            ├─ approve → the tool is executed (guardrails still apply)
@@ -1329,10 +1364,36 @@ journal; §5.4 spec).
   and an isolated context (default `isolated`; `fork` — per the module manifest).
 - Correlation: on entering a subagent, the runtime assigns a `correlation_id` (the
   delegation id); all events/evidence of that subagent carry it;
-  `TaskRequested`/`TaskCompleted` link the call tree. This is the basis of the Swarm
-  Activity panel (§10.1) and the trace in the journal.
+  `TaskRequested`/`TaskCompleted` link the call tree. This is the basis of the Activity
+  tab (§10.1), the agent chips and the trace in the journal. One delegation, one id:
+  a delegation paused at a HITL gate is replayed by the L0 through the same `task()`
+  tool call when the decision resumes it (a second `TaskRequested` in the journal),
+  and the replay keeps the running delegation's id — the `DelegationRegistry` entry is
+  re-entered, not duplicated, and nudges queued during the pause stay addressed to the
+  id the resumed subagent drains.
 - Session limits are global (§6.4) — the swarm as a whole does not press on the
   target harder than the limit.
+- Operator nudges: the operator may steer a **running** delegation without waiting for
+  the next orchestrator step. `Session.nudge_subagent(correlation_id, text)` journals
+  `SubagentNudged` first (the audit trail), then puts the projected text into the
+  session-global in-memory `NudgeInbox` (not a storage engine) and queues an
+  orchestrator notification ("Operator nudged crawler #1: …"); the `NudgeMiddleware`
+  (`AgentMiddleware.abefore_model`, on every subagent) drains the inbox for the current
+  delegation before each model call and injects one `[operator nudge] …` `HumanMessage`
+  per nudge. Nudges still queued when the delegation completes are drained by the
+  correlation middleware and appended to the `task()` ToolMessage and the
+  `TaskCompleted` digest — steering is never silently dropped. A completed or unknown
+  delegation is refused with `ValueError`. The ledger of nudgeable delegations is the
+  `DelegationRegistry` the correlation middleware maintains (tool_call_id →
+  correlation_id / subagent / description / status / time). The check → journal → put
+  sequence runs under the registry's **lifecycle lock**, the same lock the correlation
+  middleware takes around its exit `drain` + `complete`: a delegation cannot finish
+  between an operator's liveness check and the inbox put, so a journaled `queued`
+  nudge is always either injected by the subagent's next model call or drained at the
+  exit and reported undelivered — never left in a dead inbox. The three pieces live in
+  `core/nudges.py` (AD-12; spec D47); the nudge text is a trusted operator stream
+  (projected, no untrusted wrapper — D25) and there is no `nudge_subagent` tool: the
+  only caller is the TUI seam `SessionView.nudge_subagent` (§10.2).
 
 ### 9.5. Autonomy modes
 
@@ -1379,7 +1440,7 @@ comes from the platform, and it is the only place that prescribes the generalist
 
 ## 10. TUI (Textual)
 
-### 10.1. Application and panels
+### 10.1. Application, layout and tabs
 
 `SwarmyTui` (`tui/app.py`) is a Textual application; the session loop runs in its
 workers (the runtime, the bus and the checkpointer live in the same event loop).
@@ -1388,43 +1449,183 @@ then at most one orchestrator step; the step runs **as a task** while the loop k
 serving batches, so a long `task()` delegation never freezes the panels (D44). The
 worker starts before the opening goal (D41) is journaled, so the goal reaches the feed
 through the ordinary bus path before any step runs.
-Panels (all are MVP, D10):
 
-| Panel | File | Data sources |
+The console is **chat-centric** (spec D46, roadmap M6). A header — brand, target,
+clock, session elapsed, profile/mode and the liveness status line — sits over the
+body; a footer carries the key hints. The body has two regimes, named by
+`layout_mode_for` (`tui/state.py`) from the same thresholds as the stylesheet
+(`WIDE_MIN_WIDTH` = 100, `WIDE_MIN_HEIGHT` = 24 — a unit test pins the two together;
+`narrow` wins over `short` when both apply):
+
+| Regime | Terminal | Layout |
+|--------|----------|--------|
+| `wide` | ≥ 100 × 24 | the chat column (`1fr`) beside the tabbed block (`2fr`): **Activity · Findings · Endpoints · Attack Trees · Plan · Approvals · Session** |
+| `narrow` | < 100 columns | one tab strip over the whole body, **Chat** prepended as its first tab (the chat column is that tab's content) |
+| `short` | < 24 rows (wide enough otherwise) | the same stacked layout |
+
+That is the "7+1 tabs": seven information tabs plus the Chat, a permanent column in
+the wide layout and a tab in the stacked one (`TAB_IDS` / `RIGHT_TAB_IDS`). The switch
+is a **CSS relayout, never a re-parent** (AD-11): the body is a grid in both regimes
+(`#body.-wide` — a 2×2 grid with a spacer over the chat column and the strip over the
+right block; `#body.-stacked` — one column), `HORIZONTAL_BREAKPOINTS` /
+`VERTICAL_BREAKPOINTS` put `-wide` / `-narrow` / `-short` on the screen for
+`styles.tcss`, and `_apply_layout` only toggles the body's layout classes and adds the
+Chat tab to or removes it from the strip. Textual re-composes a re-mounted widget (its
+message pump dispatches `Compose` on every re-register), which would replace the
+transcript and the composer with new instances and drop the draft and the scroll on
+every resize — nothing that carries operator state is ever `move_child`-ed. The
+operator's choices (regime, active tab, inspected agent and delegation, the input
+history) live in `TuiState`, so switching back and forth restores them (`right_tab`
+keeps the last right-hand tab while Chat is active).
+
+Keys (`tui/help.py:KEYS` is the single source of the table; the footer, the help
+screen and the userguide follow it):
+
+| Key | Action |
+|-----|--------|
+| `1` … `8` | the tabs in strip order (`_DIGIT_TABS`; the focus lands on the tab's typing target, `1` on the composer) |
+| `ctrl+←` / `ctrl+→` | previous / next tab of the regime; the typing focus stays where it is (also while composing) |
+| `tab` / `shift+tab` | the focus cycle chat input → agents → tabs → panel (`SwarmyScreen` bindings with priority over Textual's default walk). The active panel contributes its focus target (`_TAB_FOCUS`) and then its other focusable controls in DOM order — the Activity/Endpoints filter chips, the feed log, the finding card — so the chips stay reachable from the keyboard; the pinned card is the last stop, and inside the card the stock walk takes over |
+| `ctrl+t` / `ctrl+shift+t` | next / previous agent chip |
+| `f1` / `esc` | the key reference — `HelpModal`, a `ModalScreen` with the `global` / `chat` / `tabs` sections, the keys of the **active** tab and an about line (version, profile, mode). It swallows every key but `f1`/`esc`/`ctrl+q`; the session keeps running under it (the worker keeps folding batches), so nothing is lost while it is open; the only other modal screen is the read-only evidence viewer of the Findings tab (`v`, §10.1) |
+| `ctrl+q` | quit (WAL checkpoint, session release) |
+| any printable | starts a chat message from any focus (the composer receives the key) — except inside a text field and on a focused toggle (`space`/`enter` tick the box, Textual still dispatches `on_key` after the binding) |
+
+Panels (every panel carries `refresh_state(state, view)` and is keyed by its tab id =
+its DOM id):
+
+| Tab | File | Data sources |
 |--------|------|------------------|
-| Chat | `panels/chat.py` | `OperatorMessage`/orchestrator replies from the journal; switching to a live subagent — a snapshot of its messages from the checkpointer (read-only); §6.8 markers rendered as a red background |
-| Swarm Activity | `panels/activity.py` | EventBus feed; the `task()` tree by `correlation_id` (`TaskRequested`/`TaskCompleted`); approval queue statuses |
-| Findings & Endpoints | `panels/findings.py` | queries to `MemoryStore` (read-only): endpoint/parameter tables; finding card: severity, evidence files (opened from `evidence/`), reproduction |
-| HITL Approvals | `approvals.py` | `ApprovalQueue`: request queue; decision modal (§10.3) |
-| Attack Trees | `panels/trees.py` | `AttackNode`/`AttackEdge` from memory; node expansion, navigation to a finding |
-| Progress & Plans | `panels/plans.py` | orchestrator todos (L0 `TodoListMiddleware` state); the live delegation plan (`TaskRequested`/`TaskCompleted`) when no todos yet; session statistics (endpoints by status, findings by class/severity, delegations) |
+| Chat (1) | `panels/chat.py` (`ChatPanel` / `ChatColumn`) over `chat/transcript.py`, `chat/agents.py`, `chat/input.py`, `chat/approvals.py` (§10.3) | `OperatorMessage`/orchestrator replies from the journal; the inspected thread from the checkpointer through `SessionView` (§10.2); §6.8 markers rendered as a red background (`render.py`) |
+| Activity (2) | `panels/activity.py` | EventBus feed (type filters); the `task()` table by `correlation_id` (`TaskRequested`/`TaskCompleted`); the approval queue line |
+| Findings (3) | `panels/findings.py` | queries to `MemoryStore` (read-only): the severity-sorted finding table; the raw finding card with evidence files (opened from `evidence/` unmasked — `v` opens the viewer) |
+| Endpoints (4) | `panels/endpoints.py` | the `TuiState` endpoint snapshot: the endpoint map, status / out-of-scope filter chips, a detail card following the cursor |
+| Attack Trees (5) | `panels/trees.py` | `AttackNode`/`AttackEdge` from memory; node expansion (`space`), node → finding card (`enter`) |
+| Plan (6) | `panels/plan.py` | orchestrator todos (L0 `TodoListMiddleware` state); the live delegation plan when no todos yet; session statistics (endpoints by status, findings by severity/verified, delegations, journal events, uptime) |
+| Approvals (7) | `panels/approvals.py` | `ApprovalQueue`: the read-only FIFO overview with a count badge; `enter` opens that request's card in Chat (§10.3) |
+| Session (8) | `panels/session.py` | `SessionView.session_summary()`: target, scope, profile/mode, model, module roster, folder, uptime, limiter counters |
 
-A global status bar at the bottom is the liveness/completion signal: a spinner with the
-elapsed step time and the age of the last folded event while an orchestrator step runs,
-`waiting for operator approval` while the HITL queue is non-empty, and
-`turn complete` / `plan complete` / `idle` otherwise (one toast per finished turn).
+A global status bar at the bottom of the header is the liveness/completion signal: a
+spinner with the elapsed step time and the age of the last folded event while an
+orchestrator step runs, `waiting for operator approval` while the HITL queue is
+non-empty, and `turn complete` / `plan complete` / `idle` otherwise (one toast per
+finished turn).
 
-### 10.2. State and the facade
+**Design tokens** (`tui/theme.py`): the netprobe palette (btop-inspired — a dark
+blue-gray background, muted gray rounded borders with a cyan left-aligned title, a
+bright cyan border on the focused panel, the excellent/good/warning/critical traffic
+light for quality and severity) as one set of tokens on three surfaces: Python
+constants for the Rich renderables the panels build (`BORDER` … `CRITICAL`,
+`SEVERITY_COLORS`), the Textual theme `swarmy-dark` (`register_swarmy_theme` makes it
+the active `App.theme`; its variables feed the `$variables` of `styles.tcss`), and
+the stylesheet itself, which consumes `$variables` only — no color literal lives in
+`styles.tcss`. The §6.8 red background of untrusted spans is **not** a token: it is a
+Rich style `render.py` applies to the target-derived text itself, so the tokens can
+never restyle it away.
+
+### 10.2. State, the facade and the dirty-tab model
 
 - `TuiState` (`tui/state.py`) is the sole owner of UI state: an EventBus subscription
-  (coalescing queue, §5.3) + a snapshot cache from `SessionView`. The queue is
-  drained by `wait_batch` (blocking, between steps) or `drain_pending`
-  (non-blocking, while a step runs — D44).
+  (coalescing queue, §5.3) + a snapshot cache from `SessionView`; the layout regime,
+  the active tab, the inspected agent (`selected_agent`) and delegation
+  (`selected_delegation` — `crawler #1` and `crawler #2` are two transcripts of one
+  type), and the `InputHistory` of the composer. The queue is drained by `wait_batch`
+  (blocking, between steps) or `drain_pending` (non-blocking, while a step runs — D44).
+- **Dirty-tab model**: `TuiState.tabs` holds one `TabState{tab_id, stale}` per tab
+  (`stale=True` initially, so the first activation paints). The worker's
+  `refresh_panels` renders only the tabs the current regime shows (`shown_tabs()`:
+  wide — Chat + `right_tab`; stacked — the single `active_tab`) and sets `stale` on
+  the hidden ones; `_show_tab` / `_render_stale` catch a stale tab up in exactly one
+  render on activation. A hidden panel is never re-rendered — the data changes that
+  arrive meanwhile only set the flag.
 - `SessionView` is a facade over `Session` (read-only queries: memory, statuses, the
-  approvals queue). The TUI imports **only** the facade and `events.models` — the
-  core internals are unavailable to it (§2.5). This keeps the TUI interchangeable
-  (headless — roadmap) and the core testable without a UI.
+  approvals queue, `thread_messages` / `subagent_messages`, `session_summary`; the
+  operator's write seams: `send_operator_message`, `submit_decision`,
+  `nudge_subagent`). The TUI imports **only** the facade, `events.models` and the
+  `memory.models` leaf — the core internals are unavailable to it (§2.5). This keeps
+  the TUI interchangeable (headless — roadmap) and the core testable without a UI.
 - Rendering is rich markup (markdown, tables, trees); navigation uses Textual key
-  bindings (panels: focus/switching; in the finding card — opening evidence).
+  bindings (§10.1); in the finding card — opening evidence.
 
-### 10.3. HITL modals and the queue
+### 10.3. The chat column: transcript, chips, composer, HITL card
 
-- Decision modal: the tool, `args_digest` (sanitized arguments, §6.8), the active
-  rule/profile, the source of the gate (profile / module / judge escalation / mode).
-  Decisions: `approve` / `reject` / `edit` (editing the arguments via a form).
-- Modals are modal for the operator but do not block the swarm: other subagents
-  continue executing; parallel requests wait in the visible FIFO queue of the
-  Approvals panel; the decision is applied to a specific `interrupt_id` (§7.3).
+- **Transcript = the full context window** of the inspected agent
+  (`chat/transcript.py`): `ThreadProjector` projects the checkpointed thread —
+  `SessionView.thread_messages` for the orchestrator, `subagent_messages(cid)` for a
+  delegation — into `ChatEntry` rows: `operator`/`ai` (markdown; §6.8 untrusted spans
+  verbatim on a red background), `tool` (one collapsed line `▸ http_get url=… ✓ 200
+  113ms`; `enter` expands the arguments and the budgeted result; `task` calls read
+  `task → crawler #1: «…» ✓ 2m14s` and `enter` switches to that subagent), `reasoning`
+  (collapsed), `nudge` (yellow: `orchestrator ▸ nudge → crawler #1` in the
+  orchestrator thread, `[operator nudge] …` in the subagent's) and `system` (red).
+  Operator messages are journaled when sent but enter the thread only with the next
+  step: the ones the feed carries and the thread does not yet are appended as pending
+  `operator` entries. Rendering is incremental — the mounted widgets are reconciled
+  against the new projection by the longest unchanged prefix (the expansion state
+  survives); only the tail window (`TAIL_WINDOW` = 200) lives in the DOM with an
+  `older messages omitted` line; the container follows new entries until the operator
+  scrolls up (`new messages ↓`).
+- **Thread reads** (`core/runtime.py`; AD-13): `thread_messages` and
+  `subagent_messages` use the documented LangGraph checkpointer API only —
+  `Pregel.aget_state` for one thread's checkpointed `messages` and
+  `BaseCheckpointSaver.alist` to enumerate the checkpoints of the session's
+  `thread_id`. Which of those checkpoints are subagent threads is **not** a
+  documented L0 fact: deepagents' `task()`/`atask()`
+  (`deepagents/middleware/subagents.py`, 0.7.41) runs every subagent with the run
+  config `configurable.ls_agent_type="subagent"`, `metadata.lc_subagent_tool_call_id=<the
+  task() tool call id>`, and the subagent's bound config `metadata.lc_agent_name=<name>`;
+  LangGraph's `get_checkpoint_metadata` (`langgraph/checkpoint/base`) copies every
+  string/number of a run config's `metadata` and `configurable` into the stored
+  checkpoint metadata, so `alist` yields them. `_discover_subagent_namespaces` reads
+  exactly those three keys (filters on `ls_agent_type`, joins on the tool call id
+  with the §9.4 ledger) and names them in one place (`_AGENT_TYPE_KEY`,
+  `_TOOL_CALL_KEY`, `_AGENT_NAME_KEY`). It is a **read of L0-internal data, not a
+  private API call** — nothing is imported from a private module — and it is
+  recorded here because an L0 upgrade may rename the stamps: the failure mode is a
+  silent empty transcript (no namespace discovered), so
+  `tests/unit/core/test_runtime.py::test_l0_checkpoint_stamps_are_pinned` reads the
+  installed deepagents source and fails loudly on a rename; `make upgrade-deepagents`
+  therefore means: run the full gate, and on that failure re-derive the keys from the
+  new `subagents.py` before touching anything else.
+- **Agent strip** (`chat/agents.py`): `AgentStrip` mirrors `TuiState.agent_chips` —
+  the orchestrator, then every delegation in `TaskRequested` order — as clickable
+  chips: a green `●` on a live delegation, `○ … ✓` / `✗` on a finished one, a `⏸`
+  badge while an approval is pending. A click posts `AgentSelected`; `ctrl+t` /
+  `ctrl+shift+t` cycle from anywhere, `left` / `right` while the strip has the focus.
+  The app owns the selection — the strip never mutates the state; the chips are
+  rebuilt only when the chip set changes.
+- **Composer** (`chat/input.py`): `ChatInput` is a multi-line `TextArea` (a quarter of
+  the chat column); `enter` posts `Submitted` (the app routes it through
+  `SessionView.send_operator_message`), `shift+enter` / `ctrl+j` insert a newline,
+  `↑` / `↓` on the first/last line walk the `InputHistory`, `escape` leaves the field.
+  **Nudge mode** (§9.4, spec D47): with a delegation chip selected the field is framed
+  in the warning colour and titled `nudge ▸ crawler #1 · …`; `enter` then calls
+  `SessionView.nudge_subagent(cid, text)`; `escape` returns to the orchestrator first;
+  a finished delegation disables the field with a hint. The widget never calls the
+  facade itself — it posts messages and the app owns `view`.
+- **HITL card** (`chat/approvals.py`; replaces the M4 modal — spec D46): `ApprovalCard`
+  is pinned above the composer and shows the **head of the FIFO** — `approval 1 of N
+  pending`, the tool and its key argument, the gate origin (profile / module / judge /
+  mode), the active rule/profile, the request id and the sanitized `args_digest`
+  (collapsed, expands on click) — with `Approve` / `Edit` / `Reject`. `Edit` reveals an
+  inline JSON `TextArea` prefilled with the head's arguments (`Save edit` / `Cancel`);
+  the JSON object is validated before anything leaves the card — invalid input keeps
+  the card and shows the error line; a digest that does not parse back into the
+  argument object (cut by the context budget) refuses `Edit` with the reason on the
+  same error line, so a save can never replace the arguments with a partial set
+  (ASI09; §7.3). A decision leaves as `ApprovalDecision` (the UI boundary model, D9) →
+  `SessionView.submit_decision` (the F-21 stale-guard and degraded paths are
+  unchanged). The card is modal for the operator's attention only, never for the swarm
+  (§7.3): the other delegations keep running, their requests queue behind the head and
+  every panel keeps updating. It is the last stop of the focus cycle and never steals
+  the typing focus (a focus left inside a just-hidden card is parked on the chat
+  input). Re-entrancy (F-21): posting a decision makes the card **busy** until the app
+  `settle`s it, so a key repeat cannot submit the same request twice.
+- **Approvals tab** (`panels/approvals.py`): the operator's overview of the whole
+  queue in FIFO order (gate origin, rule/profile, sanitized arguments, a count badge
+  on the tab label); `enter` on a row posts `ApprovalCardRequested` → the app shows
+  the Chat tab (the stacked layout activates it — the card lives in the chat column)
+  and lands the focus on the card. Nothing here opens a modal.
 - Sending `OperatorMessage`/`OperatorDecision` to the journal is done by the
   platform (`events/emit.py`).
 
@@ -1547,7 +1748,7 @@ subagent: http_post(spec)
 ```
 tool (verify/destructive/interactive fork)
   └─ interrupt → checkpointer (SQLite) → ApprovalQueue FIFO
-       └─ TUI modal (tool, args_digest, rule/profile)
+       └─ the pinned HITL card in Chat (tool, args_digest, rule/profile; §10.3)
             └─ OperatorDecision → Command(resume={interrupt_id: decision})
                  ├─ approve/edit → execution → guardrails re-run
                  └─ reject → feedback to the agent, the plan is adjusted
@@ -1561,12 +1762,12 @@ operator: "check target X for XSS"
        └─ crawler: http_get... → memory_upsert_endpoint → EndpointsDiscovered
             └─ notify_orchestrator policy → orchestrator: task(xss-detector)
                  └─ xss-detector: http_get (markers) → reflection → http_post (payload)
-                      ├─ profile normal: network-write → HITL modal → approve
+                      ├─ profile normal: network-write → the pinned HITL card → approve
                       └─ memory_save_finding(candidate) → FindingCandidate
                            └─ policy → orchestrator: task(verifier)
                                 └─ FindingVerified → tree_proposal policy
                                      └─ memory_link_attack_node → AttackTreeUpdated
-the operator sees: the Swarm Activity feed, the finding in Findings, the node in Attack Trees,
+the operator sees: the Activity feed, the finding in the Findings tab, the node in Attack Trees,
 a draft report.md (generate_report)
 ```
 
@@ -1586,8 +1787,8 @@ a draft report.md (generate_report)
 
 | Suite | What it covers | Gate (D22) |
 |-------|---------------|------------|
-| `tests/unit` | guardrail pipeline (3 layers, DSL, judge mocks), module loader (fail-fast, collisions), memory schema + migrations, bus/journal (ordering, read-to-end), scope matching, limiters, projector, config resolution | ≥ 85% |
-| `tests/integration` | end-to-end scenarios against the echo app: out-of-scope blocking, evidence, redirects, budgets, HITL cycle (resume), the F5 demo scenario on fixture modules | ≥ 70% |
+| `tests/unit` | guardrail pipeline (3 layers, DSL, judge mocks), module loader (fail-fast, collisions), memory schema + migrations, bus/journal (ordering, read-to-end), scope matching, limiters, projector, config resolution, import rules (incl. the injected-violation check of the gate itself), nudges (`core/nudges.py`), runtime threads, console: layout regimes/theme/help, chat projection + chips + composer + card, every panel, state | ≥ 85% |
+| `tests/integration` | end-to-end scenarios against the echo app: out-of-scope blocking, evidence, redirects, budgets, HITL cycle (resume), the F5 demo scenario on fixture modules, the full TUI session (headless Textual), thread reads, the nudge e2e (delivered / undelivered) | ≥ 70% |
 
 Gates are counted **per suite separately** (`pytest --cov=swarmy --cov-fail-under=...`
 in two CI commands); exceptions are spot `pragma: no cover` entries recorded in
@@ -1637,8 +1838,8 @@ POSIX-only APIs in the core (§11 spec) — paths via `pathlib`, no process fork
 7. `ResourceLimiter` limits are global per session: the swarm's total traffic is
    bounded regardless of the number of parallel delegations.
 8. `swarmy.core` does not import `swarmy.tui`; `swarmy.memory.models` does not
-   import swarmy packages; the TUI gets data only through `SessionView` and
-   `events.models`.
+   import swarmy packages; the TUI gets data only through `SessionView`,
+   `events.models` and the `memory.models` leaf (§2.5).
 9. Adding a subagent module requires no engine changes: new directories in `agents/`
    are picked up by the loader; a new event type is a "payload class + registration"
    pair.
@@ -1648,6 +1849,14 @@ POSIX-only APIs in the core (§11 spec) — paths via `pathlib`, no process fork
     and each module's `/module-skills/<name>/` reach the graph only through the
     composite routes whose backend refuses every mutation; the agent's file tools never
     write to the operator-vetted instructions (§8.6).
+12. Operator nudges are journal-first and in-memory (AD-12): `SubagentNudged` is
+    appended before the nudge reaches the `NudgeInbox`; the inbox is a session-global
+    in-memory mailbox and is never persisted — the journal row is the only durable
+    record, and the nudge text enters the subagent's context as a projected trusted
+    operator stream (masking/budget/normalization, no untrusted wrapper — D25) through
+    the documented L0 before-model hook only. The placement (check → journal → put)
+    and the delegation exit (drain → complete) are serialized on the registry's
+    lifecycle lock: a nudge is delivered or reported undelivered, never orphaned.
 
 ## 17. Anti-patterns
 
@@ -1677,8 +1886,8 @@ POSIX-only APIs in the core (§11 spec) — paths via `pathlib`, no process fork
 | §6 Tools and guardrails | 4.3, 7.1–7.4, 8.1–8.7 | D6, D11, D12, D20, D21, AD-7 |
 | §7 HITL | 5.5, 5.6, 9.2 | D5, D13, D19 |
 | §8 Modules | 4.1–4.6 | P2, D9, AD-3, AD-4, D40, D42 |
-| §9 Orchestrator | 5.1, 5.4, 5.5 | D1, D13, D19, AD-8, AD-9 |
-| §10 TUI | 9.1, 9.2 | D10 |
+| §9 Orchestrator | 5.1, 5.4, 5.5, 9.2 | D1, D13, D19, D44, D47, AD-8, AD-12 |
+| §10 TUI | 9.1–9.3 | D10, D41, D44, D46, AD-11, AD-13 |
 | §11 Report | 10 | — |
 | §12 Configuration | 5.5, 5.6, 7.2, 7.3, 8.7 | D5, D6, D14, D21, AD-1 |
 | §13 Flows | 12.3 (F0–F6) | D7 |
@@ -1699,6 +1908,9 @@ POSIX-only APIs in the core (§11 spec) — paths via `pathlib`, no process fork
 | AD-8 | Single-writer for the orchestrator graph | thread checkpoint consistency; parallelism at the subagent level (D19) |
 | AD-9 | Orchestrator skills in the repository-root `skills/` container (shipped as `swarmy/skills`), loaded automatically through the L0 `SkillsMiddleware` over a read-only `/skills/` composite route, validated fail-fast (spec D42) | the default `StateBackend` cannot read disk paths; L0 only warns and skips a broken skill, against invariant 10; a writable route would let a prompt-injected agent persist instructions across sessions (ASI01) |
 | AD-10 | Module `skills/` directories are mounted through the **same** composite as the orchestrator container — the loader names the virtual `/module-skills/<name>/` route as the module's L0 source and `Engine` mounts `<module>/skills` read-only under it; a module carrying skills must have a route-segment name (spec D43) | L0 builds every subagent's `SkillsMiddleware` on the backend the orchestrator was compiled with, and the default `StateBackend` cannot read disk paths — the pre-AD-10 disk-path sources were silently unloadable (subagents ran without their skills); a separate namespace from `/skills/` keeps an orchestrator skill from shadowing a module route; read-only for the same ASI01 reason as AD-9; validating the name at load time fails fast instead of an L0 source that resolves to nothing |
+| AD-11 | The console's responsive layout is a **CSS relayout with Textual breakpoints, never a re-parent** (spec D46): `HORIZONTAL_BREAKPOINTS`/`VERTICAL_BREAKPOINTS` (100 × 24) put `-wide`/`-narrow`/`-short` on the screen, `styles.tcss` switches the body grid between `#body.-wide` (2×2: chat `1fr` + right block `2fr`) and `#body.-stacked` (one column), and `_apply_layout` only toggles the body's layout classes and adds/removes the Chat tab in the strip; `layout_mode_for` names the same thresholds for the DOM (one unit test pins both to `WIDE_MIN_*`). Only the shown tabs are repainted (`TabState.stale`, §10.2); the regime, the active tab and the inspected agent live in `TuiState`; the look is one token set (`tui/theme.py` → `swarmy-dark` theme → `$variables` in `styles.tcss`) | Textual re-composes a re-mounted widget — `move_child` on a resize would replace the transcript `RichLog`/composer with new instances and drop the draft and the scroll every time the terminal is resized; a `Horizontal`→`Vertical` container swap has the same problem; a single fixed layout either wastes the screen on a wide terminal or scrolls on a narrow one; repainting every panel on every bus batch was the price of the always-visible 2×3 grid — the dirty-tab model renders only what is on screen; colors as literals scattered over `DEFAULT_CSS` made the look unauditable — one token source keeps the palette consistent, while the §6.8 red background stays a `render.py` Rich style so no token can restyle it away |
+| AD-12 | The operator nudge path (spec D47, §9.4): `core/nudges.py` holds three in-memory pieces — `DelegationRegistry` (the live `task()` ledger the correlation middleware maintains: `tool_call_id → correlation_id / subagent / description / status / time`; the fail-closed answer to "is this cid a running delegation?"), `NudgeInbox` (the session-global mailbox keyed by `correlation_id`: `put` from the operator contour, `drain` from the subagent) and `NudgeMiddleware` (the documented L0 `AgentMiddleware.abefore_model` hook on every subagent, injecting one `[operator nudge] …` `HumanMessage` per nudge before each model call). **Journal-first**: `Session.nudge_subagent` appends `SubagentNudged` before the inbox `put`; the inbox is **in-memory, not a storage engine** (arch §2.2: one journal, one memory). Undelivered nudges are placed at the head of the `task()` ToolMessage and of the `TaskCompleted` digest by the correlation middleware (every surface is budgeted from its start — a notice appended last would be truncated away); the orchestrator is notified either way. No `nudge_subagent` tool: the only caller is the TUI seam `SessionView.nudge_subagent` | The chat reached a subagent only through the orchestrator's next step — during a minutes-long delegation the operator could only watch; a persistent inbox table would be a second storage engine for a value whose durable record is already the journal row (the inbox only carries the text between the operator action and the next model call — a restart finds the delegation gone or the journal row as the audit trail); the tool-call boundary (`awrap_tool_call`) fires per call, so a delegation inside a long HTTP call would not see the nudge until the call ends — `abefore_model` is the earliest point the subagent's model reads; a `nudge_subagent` tool would let agents steer each other outside the operator's intent and widen every module's tool surface for an operator-only need; the ledger + `ValueError` on a non-running delegation is fail-closed — a nudge must never land in a dead inbox, and the UI disabling the field is a convenience, not the control; the undelivered path keeps operator intent from silently evaporating when the ledger flips to `completed` between the action and the drain (ASI09) |
+| AD-13 | **Thread reads read L0-internal checkpoint stamps** (§10.3): the subagent namespaces are discovered through `BaseCheckpointSaver.alist` (documented) by matching the run-config stamps deepagents puts on every `task()` subagent — `configurable.ls_agent_type="subagent"`, `metadata.lc_subagent_tool_call_id`, `metadata.lc_agent_name` — which LangGraph's `get_checkpoint_metadata` copies into each checkpoint's metadata. The three key names live once (`core/runtime.py`), nothing is imported from a private L0 module, and the coupling is pinned by `test_l0_checkpoint_stamps_are_pinned`, which reads the installed `deepagents/middleware/subagents.py` and fails loudly on a rename | the alternative to the stamps is scanning every checkpoint's messages for a `task()` artifact — deserializing the whole session per refresh, and blind to a running delegation whose thread has not yet returned; a `task()`-side registry of namespaces would be a second ledger the runtime would have to keep consistent with the checkpointer; a stamp rename on `make upgrade-deepagents` would otherwise surface as silently empty transcripts (no namespace discovered), which no integration assertion names — the canary turns it into a one-line diagnosis |
 
 ### 18.3. Mapping to phases (§12.3 spec)
 
@@ -1711,6 +1923,7 @@ POSIX-only APIs in the core (§11 spec) — paths via `pathlib`, no process fork
 | F4 | §10 |
 | F5 | §8.7, attack trees (§4.2), §13.4 |
 | F6 | §11 |
+| M6 (roadmap P6.1–P6.5, post-v0.1) | §2.5 (the `tools/` L0 wrappers), §9.4 + `core/nudges.py` (AD-12), §10 (AD-11, AD-13), §15.1 (the console and nudge tests) |
 
 ## 19. Open implementation questions
 

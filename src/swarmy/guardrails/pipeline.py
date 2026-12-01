@@ -117,6 +117,7 @@ class JudgeBand(Protocol):
         """
         ...
 
+
 #: Projector used when a pipeline is built without an explicit one (tests,
 #: pure evaluation): default conservative budgets, built-in masking
 #: detectors, no injected operator secrets (they arrive with the session
@@ -155,9 +156,12 @@ class EvaluationResult(BaseModel):
 
 
 def tool_args_digest(
-    tool_args: Mapping[str, object], projector: ContextProjector | None = None
+    tool_args: Mapping[str, object],
+    projector: ContextProjector | None = None,
+    *,
+    mark_untrusted: bool | None = None,
 ) -> str:
-    """Build the sanitized arguments digest of a blocked call (arch §5.1, §6.8).
+    """Build the sanitized arguments digest of a call (arch §5.1, §6.8).
 
     The deterministic JSON serialization (stringified leaves, sorted keys)
     is routed through the ``ContextProjector`` (T2.3.2, RD-4 closed): secret
@@ -167,9 +171,18 @@ def tool_args_digest(
     arguments always produce the same digest.
 
     Args:
-        tool_args: the blocked call's arguments.
+        tool_args: the call's arguments.
         projector: projector carrying the session's secret rules; ``None``
             uses the module default (built-in detectors, default budget).
+        mark_untrusted: the §6.8 step-3 switch, forwarded to
+            :meth:`ContextProjector.project`. ``None`` keeps the projector's
+            own default (on — a model-bound digest is wrapped in the untrusted
+            markers because arguments may echo target content). The one
+            consumer that turns it off is the **operator-facing** HITL digest
+            (``ApprovalQueue`` sanitizer): the approval card parses the digest
+            back into its ``Edit`` form, and the §6.8 wrapper is a
+            model-context containment device the TUI display layer applies on
+            its own — masking, budget and normalization still run.
 
     Returns:
         The projected digest string.
@@ -179,7 +192,7 @@ def tool_args_digest(
     except (TypeError, ValueError):
         raw = repr(tool_args)
     active = projector if projector is not None else _DIGEST_PROJECTOR
-    return active.project(raw)
+    return active.project(raw, mark_untrusted=mark_untrusted)
 
 
 def blocked_feedback_text(feedback: BlockedFeedback) -> str:
@@ -315,10 +328,7 @@ def evaluate_rule(compiled: _CompiledRule, tool_name: str, tool_args: Mapping[st
         compiled.header_re, _values_under(tool_args, _HEADER_ARG_KEYS)
     ):
         return False
-    if (
-        condition.body_size_above is not None
-        and _body_size(tool_args) <= condition.body_size_above
-    ):
+    if condition.body_size_above is not None and _body_size(tool_args) <= condition.body_size_above:
         return False
     return True
 
@@ -479,11 +489,7 @@ class GuardrailPipeline:
                 if outcome is not None:
                     verdict, feedback = outcome
                     result = EvaluationResult(verdict=verdict, feedback=feedback)
-        if (
-            deterministic_deny
-            and result.feedback is not None
-            and self._sink is not None
-        ):
+        if deterministic_deny and result.feedback is not None and self._sink is not None:
             await self._sink(
                 GuardrailBlockedPayload(
                     tool_name=tool_name,
@@ -588,10 +594,7 @@ class GuardrailMiddleware(AgentMiddleware):
         raw_args = tool_call.get("args", {})
         tool_args: Mapping[str, object] = raw_args if isinstance(raw_args, Mapping) else {}
         result = await self._pipeline.check_and_report(tool_name, tool_args)
-        if (
-            result.verdict in (Verdict.BLOCK, Verdict.ESCALATE_HITL)
-            and result.feedback is not None
-        ):
+        if result.verdict in (Verdict.BLOCK, Verdict.ESCALATE_HITL) and result.feedback is not None:
             return ToolMessage(
                 # Projected here, not by the inner ProjectorMiddleware: the
                 # deny returns before the handler runs, so the post-tool-call

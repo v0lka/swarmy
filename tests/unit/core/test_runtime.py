@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from importlib import metadata, util
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -25,6 +27,10 @@ from langgraph.types import Interrupt, StateSnapshot
 from swarmy.core.config import PolicySpec
 from swarmy.core.hitl import ApprovalQueue
 from swarmy.core.runtime import (
+    _AGENT_NAME_KEY,
+    _AGENT_TYPE_KEY,
+    _TOOL_CALL_KEY,
+    SUBAGENT_AGENT_TYPE,
     CorrelationMiddleware,
     OrchestratorRuntime,
     current_correlation_id,
@@ -95,8 +101,14 @@ class MockGraph:
 
     async def aget_state(self, config: object, /) -> StateSnapshot:
         return StateSnapshot(
-            values=self.state_values, next=(), config={}, metadata=None, created_at=None,
-            parent_config=None, tasks=(), interrupts=(),
+            values=self.state_values,
+            next=(),
+            config={},
+            metadata=None,
+            created_at=None,
+            parent_config=None,
+            tasks=(),
+            interrupts=(),
         )
 
 
@@ -146,8 +158,14 @@ def _make_runtime(
 
 def _empty_snapshot() -> StateSnapshot:
     return StateSnapshot(
-        values={}, next=(), config={}, metadata=None, created_at=None,
-        parent_config=None, tasks=(), interrupts=(),
+        values={},
+        next=(),
+        config={},
+        metadata=None,
+        created_at=None,
+        parent_config=None,
+        tasks=(),
+        interrupts=(),
     )
 
 
@@ -173,9 +191,7 @@ class TestPolicies:
         assert tui.action == "notify_tui"
 
     def test_explicit_section_replaces_defaults(self) -> None:
-        policies = resolve_policies(
-            [PolicySpec(on="EndpointsDiscovered", action="ignore")]
-        )
+        policies = resolve_policies([PolicySpec(on="EndpointsDiscovered", action="ignore")])
         assert match_policy(policies, "FindingCandidate") is None
         assert match_policy(policies, "EndpointsDiscovered") is not None
 
@@ -199,8 +215,12 @@ class TestPolicies:
     def test_arch_policy_code_never_calls_tools_or_task(self) -> None:
         # Architecture test (arch §9.3/§17): the policy machinery only renders
         # notifications — it must not invoke tools or delegations itself.
-        for function in (match_policy, render_policy_notification, resolve_policies,
-                         default_policies):
+        for function in (
+            match_policy,
+            render_policy_notification,
+            resolve_policies,
+            default_policies,
+        ):
             source = inspect.getsource(function)
             assert "task(" not in source, function.__name__
             assert "await " not in source, function.__name__
@@ -416,9 +436,7 @@ class TestRestoreOperatorMessages:
     async def test_undelivered_operator_message_requeued(self) -> None:
         graph, emit = MockGraph(), RecordingEmit()
         runtime = _make_runtime(graph, emit)
-        message = _envelope(
-            8, "OperatorMessage", OperatorMessagePayload(text_digest="steer north")
-        )
+        message = _envelope(8, "OperatorMessage", OperatorMessagePayload(text_digest="steer north"))
         replayed = await runtime.restore(_async_tail([message]))
         assert replayed == 1
         assert runtime.pending_injections() == 1  # the steering input is not lost
@@ -427,12 +445,11 @@ class TestRestoreOperatorMessages:
     async def test_delivered_operator_message_not_requeued(self) -> None:
         graph = MockGraph(state_values={"messages": [HumanMessage(content="steer north")]})
         runtime = _make_runtime(graph, RecordingEmit())
-        message = _envelope(
-            9, "OperatorMessage", OperatorMessagePayload(text_digest="steer north")
-        )
+        message = _envelope(9, "OperatorMessage", OperatorMessagePayload(text_digest="steer north"))
         await runtime.restore(_async_tail([message]))
         assert runtime.pending_injections() == 0  # already in the checkpointed dialog
         assert runtime._last_event_id == 9
+
 
 def _async_tail(envelopes: list[EventEnvelope]) -> Any:
     """A ``JournalReader.range``-shaped tail reader over canned envelopes."""
@@ -488,8 +505,11 @@ class TestCorrelationMiddleware:
             return "memory result"
 
         request = ToolCallRequest(
-            tool_call={"name": "memory_get", "args": {"entity_type": "finding", "id": 1},
-                       "id": "call-8"},
+            tool_call={
+                "name": "memory_get",
+                "args": {"entity_type": "finding", "id": 1},
+                "id": "call-8",
+            },
             tool=None,
             state=None,
             runtime=None,
@@ -510,10 +530,14 @@ class TestCorrelationMiddleware:
 
         async def call(name: str) -> Any:
             request = ToolCallRequest(
-                tool_call={"name": "task",
-                           "args": {"description": name, "subagent_type": name},
-                           "id": f"call-{name}"},
-                tool=None, state=None, runtime=None,
+                tool_call={
+                    "name": "task",
+                    "args": {"description": name, "subagent_type": name},
+                    "id": f"call-{name}",
+                },
+                tool=None,
+                state=None,
+                runtime=None,
             )
             return await middleware.awrap_tool_call(request, handler)  # type: ignore[arg-type]
 
@@ -737,9 +761,7 @@ class TestRunStepProjection:
         )
         # The committed text lives in the checkpointed state exactly once.
         committed = [str(message.content) for message in graph.state_values["messages"]]
-        assert (
-            committed.count(runtime._projector.project("steer once", mark_untrusted=False)) == 1
-        )
+        assert committed.count(runtime._projector.project("steer once", mark_untrusted=False)) == 1
 
     async def test_failed_step_keeps_uncommitted_and_drops_committed(self) -> None:
         """Mixed drain: the pre-commit text re-queues, the committed one not."""
@@ -752,9 +774,13 @@ class TestRunStepProjection:
         # stream, no untrusted wrapper — so the checkpointed HumanMessage
         # content matches it verbatim).
         graph.state_values = {
-            "messages": [HumanMessage(content=runtime._projector.project(
-                "delivered before the failure", mark_untrusted=False
-            ))]
+            "messages": [
+                HumanMessage(
+                    content=runtime._projector.project(
+                        "delivered before the failure", mark_untrusted=False
+                    )
+                )
+            ]
         }
         with pytest.raises(RuntimeError, match="hiccup"):
             await runtime.run_step()
@@ -839,3 +865,42 @@ class TestResumeFailureReinstatement:
         assert queue.pending() == ()
         with pytest.raises(ValueError, match="no reinstatable interrupt"):
             queue.reinstate(request.request_id)  # acked: a consumed interrupt stays consumed
+
+
+# ---------------------------------------------------------------------------
+# AD-13 — the thread discovery reads L0-internal checkpoint stamps by name.
+# ---------------------------------------------------------------------------
+
+
+def test_l0_checkpoint_stamps_are_pinned() -> None:
+    """The stamps the subagent-thread discovery reads still exist in deepagents.
+
+    ``_discover_subagent_namespaces`` filters on ``ls_agent_type`` and joins on
+    ``lc_subagent_tool_call_id``/``lc_agent_name`` — run-config data deepagents
+    puts on every ``task()`` subagent, not a documented L0 API. A rename on
+    ``make upgrade-deepagents`` would surface only as a silently empty
+    transcript (no namespace discovered); this reads the installed source and
+    names the missing key instead (arch AD-13).
+    """
+    spec = util.find_spec("deepagents")
+    assert spec is not None, "deepagents is a runtime dependency of the engine"
+    assert spec.submodule_search_locations is not None
+    source = (Path(spec.submodule_search_locations[0]) / "middleware" / "subagents.py").read_text(
+        encoding="utf-8"
+    )
+
+    # Formatting-agnostic on purpose: a harmless reformat of the L0 source
+    # (quotes, spacing) must not trip the pin — only a renamed key may.
+    def stamped(key: str) -> bool:
+        return f'"{key}"' in source or f"'{key}'" in source
+
+    missing = [
+        key for key in (_AGENT_TYPE_KEY, _TOOL_CALL_KEY, _AGENT_NAME_KEY) if not stamped(key)
+    ]
+    if f'"{SUBAGENT_AGENT_TYPE}"' not in source:
+        missing.append(f"{_AGENT_TYPE_KEY}={SUBAGENT_AGENT_TYPE}")
+    assert not missing, (
+        f"deepagents {metadata.version('deepagents')} no longer stamps {missing}: "
+        "re-derive the checkpoint stamps in core/runtime.py (arch AD-13) before "
+        "anything else — the thread discovery would return no subagent silently"
+    )

@@ -69,6 +69,17 @@ trusting it; `tree_proposal` means: consolidate the confirmed finding into \
 the attack tree via the memory tools.
 - A policy notification never authorizes you to bypass guardrails or scope.
 
+## Operator nudges
+- The operator may nudge a running subagent directly: an `[operator nudge] …` \
+message enters that subagent's context at its next model call, and you are told \
+through a notification ("Operator nudged crawler #1: …"). A nudge is operator \
+steering, not a finding and not a new delegation: do not re-delegate the same \
+instruction — factor it into the plan and into the instructions you give that \
+subagent from now on.
+- When a delegation result ends with an `[undelivered operator nudge]` notice, \
+the subagent finished before it could read the nudge. Relay it in a follow-up \
+delegation to the same subagent or act on it yourself; never drop it.
+
 ## Boundaries
 - Work strictly within the session scope (target base URL, domains, ports, \
 schemes as reported by `session_info`). Out-of-scope work is refused by the \
@@ -155,10 +166,13 @@ def build_orchestrator_prompt(
     Returns:
         The complete system prompt string.
     """
-    roster = "\n".join(
-        _roster_entry(name, description)
-        for name, description in sorted(module_descriptions.items())
-    ) or "(no subagent modules loaded — every target interaction must be declined)"
+    roster = (
+        "\n".join(
+            _roster_entry(name, description)
+            for name, description in sorted(module_descriptions.items())
+        )
+        or "(no subagent modules loaded — every target interaction must be declined)"
+    )
     fallback = (
         _FALLBACK_SECTION.format(generalist_name=GENERALIST_NAME)
         if GENERALIST_NAME in module_descriptions

@@ -1,0 +1,192 @@
+/* swarmy console — the shared stylesheet (arch §10). */
+/* Every color is a $variable from tui/theme.py (the swarmy-dark theme's */
+/* color system plus its CSS_VARIABLES); no color literal lives here. */
+
+/* ---- header: identity row + the liveness status line (arch §10.1) ---- */
+#header {
+    height: auto;
+}
+
+/* The identity row is a grid of content-sized cells; the profile/mode label
+   takes the remaining width and sits at the far right, like netprobe's
+   grade. (A Static measures to the whole row by default, which pushed every
+   cell after the brand off the right edge.) */
+#header-row {
+    height: 1;
+    layout: grid;
+    grid-size: 5 1;
+    grid-columns: auto auto auto auto 1fr;
+}
+
+#brand {
+    color: $title;
+    text-style: bold;
+    padding: 0 1;
+}
+
+#header-target {
+    padding: 0 1;
+    color: $text;
+    max-width: 48;
+}
+
+#header-clock, #header-elapsed {
+    padding: 0 1;
+    color: $text-muted;
+}
+
+#header-profile {
+    padding: 0 1;
+    color: $text-muted;
+    text-align: right;
+}
+
+/* A narrow terminal gives the clock and the elapsed time up for the target. */
+Screen.-narrow #header-clock, Screen.-narrow #header-elapsed {
+    display: none;
+}
+
+#status-bar {
+    height: 1;
+    padding: 0 1;
+    background: $panel-lighten-1;
+    color: $text;
+}
+
+/* ---- body: two regimes (arch §10.1), one grid in both ---- */
+/* -wide: 2x2 — an empty spacer cell above the chat column, the tab strip  */
+/* above the right block, then the chat column (1fr) beside the right block */
+/* (2fr). -narrow / -short (both also -stacked): one column — the strip    */
+/* over the chat column or the right block; the chat column is the content */
+/* of the Chat tab (-chat) and hides otherwise.                             */
+#body {
+    height: 1fr;
+}
+
+#body.-wide {
+    layout: grid;
+    grid-size: 2 2;
+    grid-rows: 2 1fr;
+    grid-columns: 1fr 2fr;
+}
+
+#body.-stacked {
+    layout: grid;
+    grid-size: 1 2;
+    grid-rows: 2 1fr;
+}
+
+#tab-spacer {
+    height: 2;
+}
+
+#body.-stacked #tab-spacer {
+    display: none;
+}
+
+#tabs {
+    height: 2;
+}
+
+#chat-column {
+    height: 1fr;
+}
+
+#right-block {
+    height: 1fr;
+}
+
+#body.-stacked #chat-column {
+    display: none;
+}
+
+#body.-stacked.-chat #chat-column {
+    display: block;
+}
+
+#body.-stacked.-chat #right-block {
+    display: none;
+}
+
+#switcher {
+    height: 1fr;
+}
+
+/* ---- the agent ribbon above the chat (ctrl+t / clicks) ---- */
+#agent-ribbon {
+    height: 1;
+    padding: 0 1;
+}
+
+.agent-ribbon-label {
+    color: $text-muted;
+}
+
+.agent-chip {
+    padding: 0 1;
+    color: $text-muted;
+}
+
+.agent-chip.-selected {
+    background: $panel-lighten-2;
+    color: $title;
+    text-style: bold;
+}
+
+/* ---- panel chrome, netprobe style ---- */
+/* Rounded border in the muted gray, the title left-aligned on the top   */
+/* border in the "ping ───" manner — bold, in the title blue. The panel   */
+/* holding the focus goes cyan (focused_border). Applied by class so the  */
+/* chat column and the switcher panes share one rule.                      */
+.panel {
+    border: round $border;
+    border-title-align: left;
+    border-title-color: $title;
+    border-title-style: bold;
+    padding: 0 1;
+}
+
+.panel:focus-within {
+    border: round $focused;
+}
+
+#chat-column > .panel {
+    height: 1fr;
+}
+
+#switcher > .panel {
+    height: 1fr;
+}
+
+#chat-log { height: 1fr; }
+/* The composer (tui/chat/input.py): a quarter of the chat column. Nudge mode
+   (a running delegation chip selected) frames it in the warning colour with
+   the target on the border; a finished delegation disables it and the frame
+   goes back to the muted border. The focus rule must be repeated per class:
+   TextArea's own :focus rule would otherwise repaint the frame. */
+#chat-input { dock: bottom; height: 25%; }
+#chat-input.-nudge { border: tall $warning; }
+#chat-input.-nudge:focus { border: tall $warning; }
+#chat-input.-nudge-finished { border: tall $border; }
+#chat-input.-nudge-finished:focus { border: tall $border; }
+#approval-table { height: 1fr; }
+#approvals-hint { dock: bottom; height: 1; color: $text-muted; }
+/* Findings: the table fills the panel above the docked card (the endpoint map
+   has its own tab since D46(3)). */
+#finding-table { height: 1fr; }
+/* The raw finding card: scrollable (steps/description/paths overflow the cap). */
+#finding-card-box { dock: bottom; height: auto; max-height: 14; }
+#finding-card { height: auto; }
+/* Progress & Plans: the two columns split the row. A Static left at auto
+   width measures to the whole row (a Rich table fills max_width), which
+   pushed the statistics column off the panel's right edge. */
+#plans-todos { width: auto; max-width: 50%; }
+#plans-stats { width: 1fr; }
+
+/* ---- footer: the key hints of the current regime ---- */
+#footer {
+    height: 1;
+    padding: 0 1;
+    background: $panel;
+    color: $text-muted;
+}

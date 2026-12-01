@@ -270,7 +270,8 @@ def test_sync_tool_hook_is_fail_closed() -> None:
     middleware = GuardrailMiddleware(_pipeline())
     with pytest.raises(RuntimeError, match="awrap_tool_call"):
         middleware.wrap_tool_call(
-            _make_request("http_get", {}), lambda _req: None  # type: ignore[arg-type,return-value]
+            _make_request("http_get", {}),
+            lambda _req: None,  # type: ignore[arg-type,return-value]
         )
 
 
@@ -298,6 +299,23 @@ def test_digest_wraps_untrusted_markers_by_default() -> None:
     digest = tool_args_digest({"a": "x"})
     assert digest.startswith("[untrusted-target-content begin]")
     assert digest.endswith("[untrusted-target-content end]")
+
+
+def test_digest_operator_face_is_unmarked_but_still_masked() -> None:
+    """``mark_untrusted=False``: the operator-facing HITL digest parses as the arguments.
+
+    Masking, budget and normalization still run — only the §6.8 wrapper (a
+    model-context device) is left off, so the approval card can prefill its
+    Edit form from the digest.
+    """
+    projector = ContextProjector(secrets={"api_key": "s3cr3t-value"})
+    digest = tool_args_digest(
+        {"url": "http://127.0.0.1:9/", "token": "s3cr3t-value"}, projector, mark_untrusted=False
+    )
+    assert "[untrusted-target-content" not in digest
+    assert json.loads(digest) == {"token": "<masked:api_key>", "url": "http://127.0.0.1:9/"}
+    # the same projector keeps marking its model-bound stream by default
+    assert projector.project("target data").startswith("[untrusted-target-content begin]")
 
 
 def test_digest_truncates_long_args_with_marker() -> None:

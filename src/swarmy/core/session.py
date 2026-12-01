@@ -19,6 +19,7 @@ M3 session is complete without it.
 
 from __future__ import annotations
 
+import time
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol, TypeVar, cast
@@ -39,6 +40,7 @@ from swarmy.core.hitl import (
     ApprovalDecision,
     ApprovalQueue,
 )
+from swarmy.core.nudges import DelegationRegistry, NudgeInbox, NudgeMiddleware
 from swarmy.core.prompts import build_orchestrator_prompt
 from swarmy.core.runtime import (
     CorrelationMiddleware,
@@ -56,6 +58,7 @@ from swarmy.events.models import (
     EventEnvelope,
     EventSource,
     ScopeChangedPayload,
+    SubagentNudgedPayload,
     TargetSetPayload,
 )
 from swarmy.guardrails.invariants import InvariantLayer, session_invariants
@@ -149,7 +152,6 @@ class _JudgeBandAdapter:
         if self._postcall is None:
             return None
         return self._postcall(tool_name, result_text, args_digest)
-
 
 
 def _prepare_session_dir(session_dir: Path) -> None:
@@ -263,6 +265,8 @@ class Session:
         self.engine: Engine | None = None
         self.approvals: ApprovalQueue | None = None
         self.runtime: OrchestratorRuntime | None = None
+        self.delegations: DelegationRegistry | None = None
+        self.nudges: NudgeInbox | None = None
         self._emit: EmitEventTool | None = None
         self._orchestrator_tools: dict[str, Callable[..., object]] = {}
         self._report_tool_factory: ReportToolFactory | None = None
@@ -272,6 +276,14 @@ class Session:
         # a key present here means the gate already has its queue request.
         self._judge_gate_keys: dict[str, str] = {}
         self._closed = False
+        # Uptime of this process's handle on the session (open or resume):
+        # monotonic, immune to wall-clock changes (the §10.2 session summary).
+        self._started_monotonic = time.monotonic()
+
+    @property
+    def uptime(self) -> float:
+        """Seconds since this process opened (or resumed) the session."""
+        return max(0.0, time.monotonic() - self._started_monotonic)
 
     # ---- open / resume / close ----
 
@@ -422,9 +434,7 @@ class Session:
 
     # ---- operator actions (arch §9.5, §12.2) ----
 
-    async def set_mode(
-        self, mode: str, *, model: str | BaseChatModel | None = None
-    ) -> None:
+    async def set_mode(self, mode: str, *, model: str | BaseChatModel | None = None) -> None:
         """Switch the autonomy mode on the fly (arch §9.5, T3.3.4).
 
         Rebuilds the ``interrupt_on`` matrix and recompiles the graph **on
@@ -475,9 +485,7 @@ class Session:
             },
         )
 
-    async def extend_scope(
-        self, entries: ScopeEntries, *, operator_comment: str = ""
-    ) -> None:
+    async def extend_scope(self, entries: ScopeEntries, *, operator_comment: str = "") -> None:
         """Operator scope change: widen the allowlist mid-session (arch §6.3).
 
         The platform contour the docs describe: the allowlist may grow only
@@ -531,6 +539,81 @@ class Session:
         scope.extend(entries, origin="operator")
         await self._require_emit()("ScopeChanged", payload.model_dump(mode="json"))
 
+    async def nudge_subagent(self, correlation_id: str, text: str) -> None:
+        """Operator nudge: steer a running delegation mid-flight (arch §9.4).
+
+        The platform contour of the nudge path. Journal-first (arch invariant
+        2): the ``SubagentNudged`` event is appended before the text enters
+        the session inbox, so the audit trail never depends on the in-memory
+        mailbox. The text is a **trusted operator stream** — projected with
+        masking/budget/normalization but without the §6.8 untrusted wrapper
+        (D25, exactly like operator chat) — and that projection is what both
+        the journal digest and the injected ``HumanMessage`` carry. The
+        orchestrator is told through the runtime queue ("Operator nudged
+        crawler #1: …") so it can factor the steering into its plan; the
+        subagent itself reads the text at its next model call
+        (:class:`~swarmy.core.nudges.NudgeMiddleware`). Nudges it never reads
+        come back to the orchestrator with the delegation result.
+
+        Fail-closed: an unknown or already finished delegation raises
+        ``ValueError`` **before** anything is journaled or queued — a nudge
+        never lands in a dead inbox. The check, the journal append and the
+        inbox put run under the registry's lifecycle lock, the one the
+        delegation's exit takes around its drain: a delegation cannot finish
+        in between, so a journaled nudge is delivered or reported undelivered
+        with the delegation result — never orphaned.
+
+        Seam note (same shape as :meth:`extend_scope`): the v0.1 operator
+        surface is the TUI/chat command that docks later; tests exercise this
+        method directly.
+
+        Args:
+            correlation_id: the target delegation (the ``TaskRequested``
+                correlation id / the :class:`~swarmy.core.nudges.
+                DelegationRegistry` key).
+            text: the operator's nudge text (raw; projected here).
+
+        Raises:
+            ValueError: no delegation with this id, or it already finished.
+        """
+        registry = self._require(self.delegations)
+        inbox = self._require(self.nudges)
+        # The liveness check, the journal append and the inbox put are one
+        # critical section against the delegation's exit (drain + complete
+        # under the same lock): without it the delegation could finish while
+        # the SubagentNudged row is being written, and the put would land in
+        # a dead inbox — journaled as queued, never delivered, never reported
+        # undelivered (D47). The exit waits for the put instead and reports
+        # the nudge with the delegation result.
+        async with registry.lifecycle_lock:
+            record = registry.get(correlation_id)
+            if record is None:
+                known = ", ".join(item.label for item in registry.running()) or "none"
+                msg = (
+                    f"unknown delegation {correlation_id!r}: no task() was registered "
+                    f"under this correlation id; running delegations: {known}"
+                )
+                raise ValueError(msg)
+            if not record.is_running:
+                msg = (
+                    f"delegation {record.label} ({correlation_id!r}) already finished "
+                    f"with status {record.status!r}; a nudge can only target a running "
+                    "delegation"
+                )
+                raise ValueError(msg)
+            projected = self._require(self.projector).project(text, mark_untrusted=False)
+            payload = SubagentNudgedPayload(
+                correlation_id=correlation_id,
+                subagent=record.subagent,
+                nudge_digest=projected,
+                origin="operator",
+                status="queued",
+            )
+            await self._require_emit()("SubagentNudged", payload.model_dump(mode="json"))
+            inbox.put(correlation_id, projected)
+            label = record.label
+        self._require(self.runtime).enqueue_notification(f"Operator nudged {label}: {projected}")
+
     # ---- composition internals ----
 
     async def _compose(
@@ -572,10 +655,24 @@ class Session:
         # re-mark the registry (open AND resume) and the endpoint bus events
         # keep it current mid-session — wired before any agent can run.
         await self._wire_scope_contours()
+        # 3c. Delegation ledger + nudge inbox (arch §9.4, the operator nudge
+        # path): both are session-global and in-memory — the correlation
+        # middleware keeps the ledger and drains the inbox at delegation
+        # exit, every subagent's NudgeMiddleware drains it before each model
+        # call, the operator contour puts into it. Not a storage engine: the
+        # journal ``SubagentNudged`` event is the audit trail.
+        self.delegations = DelegationRegistry()
+        self.nudges = NudgeInbox()
         # 4. Judge + approval queue (P3.4/RD-2 wiring; §7.3). The judge chat
         # model comes from ``judge_model`` (test seam) or ``init_chat_model``
         # over the configured ``provider:model`` id (fail-fast at start).
         self.judge = self._build_judge(emit, judge_model)
+        # The operator-facing digest is projected WITHOUT the §6.8 untrusted
+        # wrapper: the approval card parses it back as the ``Edit`` prefill
+        # (and reads its key argument for the headline), the wrapper is a
+        # model-context device the TUI display layer applies on its own, and
+        # the digest never reaches a model. Masking/budget/normalization run
+        # exactly like the pipeline's (judge-bound) digest, RD-4.
         self.approvals = ApprovalQueue(
             journal=self.journal,
             emit=make_emit_tool(
@@ -584,7 +681,9 @@ class Session:
                 source=EventSource.PLATFORM,
                 source_detail="core.hitl",
             ),
-            sanitizer=lambda args: tool_args_digest(args, self._require(self.projector)),
+            sanitizer=lambda args: tool_args_digest(
+                args, self._require(self.projector), mark_untrusted=False
+            ),
         )
         # F-18: restore persisted judge class gates (escalations + standing
         # denies) before any agent can run — fail-fast replay, §16.9. A fresh
@@ -620,6 +719,7 @@ class Session:
             platform_toolset_factory=self._module_platform_toolset,
             tool_registry=self._require(self.tool_registry),
             projector_factory=lambda _name: self._require(self.projector),
+            nudge_middleware_factory=lambda _name: NudgeMiddleware(self._require(self.nudges)),
             engine_rules_enabled=self.config.guardrails.engine_rules,
             judge_band_factory=self._judge_band_factory(),
         )
@@ -674,6 +774,7 @@ class Session:
             approvals=self._require(self.approvals),
             thread_id="orchestrator",
             reload_skills=skills is not None,
+            delegations=self._require(self.delegations),
         )
         self.runtime.subscribe(self._require(self.bus).subscribe)
         # 11. Fresh sessions only: target row + TargetSet event (arch §13.1).
@@ -741,11 +842,7 @@ class Session:
                     continue  # row deleted mid-flight: nothing left to mark
                 if isinstance(row, Endpoint) and row.out_of_scope:
                     scope.mark_out_of_scope(
-                        [
-                            OutOfScopeEndpoint(
-                                host=row.host, method=row.method, path=row.path
-                            )
-                        ]
+                        [OutOfScopeEndpoint(host=row.host, method=row.method, path=row.path)]
                     )
 
         self._require(self.bus).subscribe(
@@ -782,14 +879,22 @@ class Session:
         journal-bound (arch §5.5), so operator secrets must mask with the
         session's own secret rules — the module fallback knows none — while
         a marker-carrying digest would be double-wrapped/defused at the
-        display layer (handoff: session wiring replaces the fallback).
+        display layer (handoff: session wiring replaces the fallback). The
+        same call binds the session delegation ledger and nudge inbox: the
+        middleware registers every ``task()`` delegation as a nudge target
+        and drains undelivered nudges at delegation exit (arch §9.4).
         """
         digest_projector = ContextProjector(
             budgets=self.config.context.budgets,
             secrets=self.secrets.secret_values() if self.secrets is not None else None,
             mark_untrusted=False,
         )
-        return CorrelationMiddleware(self._require_emit(), projector=digest_projector)
+        return CorrelationMiddleware(
+            self._require_emit(),
+            projector=digest_projector,
+            registry=self._require(self.delegations),
+            inbox=self._require(self.nudges),
+        )
 
     def _build_judge(
         self, emit: EmitEventTool, judge_model: BaseChatModel | None
@@ -807,8 +912,8 @@ class Session:
         judge_config = self.config.judge
         if judge_config.model is None:
             return None
-        model: BaseChatModel = judge_model if judge_model is not None else _chat_model(
-            judge_config.model
+        model: BaseChatModel = (
+            judge_model if judge_model is not None else _chat_model(judge_config.model)
         )
 
         async def sink(feedback: BlockedFeedback, subject: str, args_digest: str) -> None:
@@ -1208,9 +1313,7 @@ class Session:
                     "GuardrailBlocked",
                     payload.model_copy(
                         update={
-                            "reason": session._require(session.projector).project(
-                                payload.reason
-                            )
+                            "reason": session._require(session.projector).project(payload.reason)
                         }
                     ).model_dump(mode="json"),
                 )

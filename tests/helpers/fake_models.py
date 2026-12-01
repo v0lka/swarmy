@@ -9,6 +9,7 @@ without any network or API key (headless F3 acceptance).
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -41,11 +42,33 @@ class ScriptedChatModel(BaseChatModel):
         super().__init__(**kwargs)
         self._iters: dict[str, Any] = {}  # marker -> iterator of AIMessage
         self._system_prompts: list[str] = []  # every request's system text (context probes)
+        self._requests: list[list[BaseMessage]] = []  # every request's full message list
 
     @property
     def system_prompts(self) -> list[str]:
         """The system message text of every request, in arrival order."""
         return list(self._system_prompts)
+
+    @property
+    def requests(self) -> list[list[BaseMessage]]:
+        """The full message list of every request, in arrival order.
+
+        A prompt probe: what the agent's model was actually shown on each
+        call (injected nudges, queued notifications, tool results included).
+        """
+        return [list(messages) for messages in self._requests]
+
+    def requests_for(self, marker: str) -> list[list[BaseMessage]]:
+        """The requests whose system prompt matched ``marker`` (script order).
+
+        Args:
+            marker: a key of ``scripts``; a request matches when the marker
+                is the longest key present in its system message (the same
+                rule the script consumption follows).
+        """
+        return [
+            list(messages) for messages in self._requests if self._marker_for(messages) == marker
+        ]
 
     @property
     def _llm_type(self) -> str:
@@ -68,6 +91,7 @@ class ScriptedChatModel(BaseChatModel):
             str(message.content) for message in messages if message.type == "system"
         )
         self._system_prompts.append(system_text)
+        self._requests.append(list(messages))
         marker = self._marker_for(messages)
         if marker is None:
             return ChatResult(generations=[ChatGeneration(message=AIMessage(self.fallback_reply))])
@@ -92,6 +116,43 @@ class ScriptedChatModel(BaseChatModel):
 def one_shot_model(reply: str = "done") -> ScriptedChatModel:
     """A model whose every (unmatched) call answers ``reply`` — compile smoke."""
     return ScriptedChatModel(scripts={}, fallback_reply=reply)
+
+
+class SlowScriptedChatModel(ScriptedChatModel):
+    """A scripted model whose calls for the marked agents take ``delay_s``.
+
+    The thread-read acceptance criterion (arch §10.2) needs a delegation that
+    is still running while the reader polls: the delay is applied **before**
+    the scripted answer is produced, so the subagent's checkpoints (its tool
+    call, the tool result) land while its final reply is still pending.
+    """
+
+    slow_markers: tuple[str, ...] = ()
+    delay_s: float = 0.5
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._slow_calls_started = 0
+
+    @property
+    def slow_calls_started(self) -> int:
+        """How many slow calls have begun their delay (and not yet answered).
+
+        Counted the moment the call starts sleeping, i.e. after the agent's
+        ``before_model`` hook ran for that call and before its answer lands:
+        the deterministic boundary the nudge scenarios time the operator
+        against (``>= n`` means the n-th model call is in flight).
+        """
+        return self._slow_calls_started
+
+    async def _agenerate(
+        self, messages: list[BaseMessage], stop: Any = None, **kwargs: Any
+    ) -> ChatResult:
+        marker = self._marker_for(messages)
+        if marker in self.slow_markers:
+            self._slow_calls_started += 1
+            await asyncio.sleep(self.delay_s)
+        return self._generate(messages, stop=stop, **kwargs)
 
 
 def task_call(description: str, subagent_type: str, call_id: str) -> AIMessage:

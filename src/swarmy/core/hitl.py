@@ -380,9 +380,8 @@ def _group_resume_value(group: _InterruptGroup, interrupt_value: object) -> obje
     (Issue #25). The shape is read from the saved interrupt value, not from
     the action count: both shapes exist with a single action.
     """
-    batched = (
-        isinstance(interrupt_value, Mapping)
-        and isinstance(interrupt_value.get("action_requests"), Sequence)
+    batched = isinstance(interrupt_value, Mapping) and isinstance(
+        interrupt_value.get("action_requests"), Sequence
     )
     if not batched:
         decision, edited = group.decisions[0]
@@ -426,9 +425,7 @@ def _action_views(value: object) -> list[tuple[str, dict[str, object]]]:
             request_name = request.get("name")
             request_args = request.get("args")
             if isinstance(request_name, str) and isinstance(request_args, Mapping):
-                views.append(
-                    (request_name, {str(key): item for key, item in request_args.items()})
-                )
+                views.append((request_name, {str(key): item for key, item in request_args.items()}))
             else:
                 views.append(("unknown", {}))
         if views:
@@ -464,11 +461,14 @@ class ApprovalRequest(BaseModel):
     """One operator-facing approval entry (arch §7.3).
 
     ``args_digest`` is the sanitized projection of the interrupted call's
-    arguments — what the operator actually sees (§6.8 shape). ``rule_or_profile``
-    names the rule or strictness profile behind the gate. ``origin`` says which
-    layer produced it: ``profile`` (strictness matrix), ``module`` (explicit
-    module ``interrupt_on``), ``mode`` (interactive significant fork) or
-    ``judge`` (LLM-judge escalation, T3.4.x).
+    arguments — what the operator actually sees (§6.8 masking/budget/
+    normalization; the session sanitizer leaves the untrusted wrapper off
+    because this digest is operator-facing only and the card's ``Edit`` form
+    parses it back as JSON). ``rule_or_profile`` names the rule or strictness
+    profile behind the gate. ``origin`` says which layer produced it:
+    ``profile`` (strictness matrix), ``module`` (explicit module
+    ``interrupt_on``), ``mode`` (interactive significant fork) or ``judge``
+    (LLM-judge escalation, T3.4.x).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -489,8 +489,9 @@ class ApprovalQueue:
     and resume are idempotent); :meth:`pending` hands the ordered view to the
     TUI's HITL Approvals panel; :meth:`submit_decision` turns one operator
     decision into the ``Command(resume={interrupt_id: decision})`` that
-    continues exactly that interruption — the modal decision blocks its
-    subagent only, other delegations keep running (arch §7.3, spec §9.2).
+    continues exactly that interruption — the operator's decision (the TUI's
+    pinned approval card) blocks its subagent only, other delegations keep
+    running (arch §7.3, spec §9.2).
 
     Journaling (arch §7.3): every submitted step is appended as an
     ``OperatorDecision`` event — preferably through the injected platform

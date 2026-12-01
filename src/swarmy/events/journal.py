@@ -35,10 +35,10 @@ _APPEND_SQL = (
     "INSERT INTO events (ts, type, source, source_detail, correlation_id, payload)"
     " VALUES (?, ?, ?, ?, ?, ?)"
 )
-_TAIL_SQL = (
-    "SELECT * FROM (SELECT * FROM events ORDER BY id DESC LIMIT ?) ORDER BY id"
-)
+_TAIL_SQL = "SELECT * FROM (SELECT * FROM events ORDER BY id DESC LIMIT ?) ORDER BY id"
 _RANGE_SQL = "SELECT * FROM events WHERE id > ? ORDER BY id"
+_COUNT_SQL = "SELECT COUNT(*) FROM events WHERE id <= ?"
+_COUNT_ALL_SQL = "SELECT COUNT(*) FROM events"
 _BY_CORRELATION_SQL = "SELECT * FROM events WHERE correlation_id = ? ORDER BY id"
 _BY_TYPE_SQL = "SELECT * FROM events WHERE type = ? ORDER BY id"
 
@@ -159,6 +159,20 @@ class JournalReader:
         cursor = await self._conn.execute(_TAIL_SQL, (n,))
         rows = await cursor.fetchall()
         return [_envelope_from_row(row) for row in rows]
+
+    async def count(self, up_to: int | None = None) -> int:
+        """The number of journaled events, optionally bounded by ``id <= up_to``.
+
+        The bound lets a caller that just read a tail count exactly the
+        events up to that tail's last id: rows appended meanwhile (served
+        live, not through the tail) are not counted twice.
+        """
+        if up_to is None:
+            cursor = await self._conn.execute(_COUNT_ALL_SQL)
+        else:
+            cursor = await self._conn.execute(_COUNT_SQL, (up_to,))
+        row = await cursor.fetchone()
+        return int(row[0]) if row else 0
 
     async def range(self, from_id: int) -> list[EventEnvelope]:
         """All events with ``id > from_id``, ascending (resume catch-up)."""

@@ -23,6 +23,42 @@ def _defused(marker: str) -> str:
     return f"[defused:{marker[1:-1]}]"
 
 
+def _marker_pattern(begin: str, end: str) -> re.Pattern[str]:
+    """One alternation of every marker form of the §6.8 pair."""
+    return re.compile(
+        "|".join(re.escape(marker) for marker in (begin, end, _defused(begin), _defused(end)))
+    )
+
+
+def split_untrusted(text: str, begin: str, end: str) -> list[tuple[str, bool]]:
+    """Split one sanitized text at §6.8 marker boundaries.
+
+    Returns ``(segment, untrusted)`` pairs in order with every marker removed:
+    a genuine begin/end pair toggles ``untrusted``; defused markers vanish
+    without toggling; an unbalanced begin marks the rest of the text, an
+    unbalanced end is dropped (the same rules as :func:`render_untrusted`).
+    Empty segments are omitted, so a text without markers yields one trusted
+    pair — or none for an empty text.
+    """
+    segments: list[tuple[str, bool]] = []
+    cursor = 0
+    in_untrusted = False
+    for match in _marker_pattern(begin, end).finditer(text):
+        piece = text[cursor : match.start()]
+        if piece:
+            segments.append((piece, in_untrusted))
+        token = match.group(0)
+        if token == begin:
+            in_untrusted = True
+        elif token == end:
+            in_untrusted = False
+        cursor = match.end()
+    tail = text[cursor:]
+    if tail:
+        segments.append((tail, in_untrusted))
+    return segments
+
+
 def render_untrusted(text: str, begin: str, end: str) -> Text:
     """Render one sanitized text with §6.8 markers turned into styling.
 
@@ -31,24 +67,10 @@ def render_untrusted(text: str, begin: str, end: str) -> Text:
     inside an already-marked block). An unbalanced begin highlights to the
     end of the text; an unbalanced end is simply dropped.
     """
-    pattern = re.compile(
-        "|".join(re.escape(marker) for marker in (begin, end, _defused(begin), _defused(end)))
-    )
     rendered = Text()
-    cursor = 0
-    in_untrusted = False
-    for match in pattern.finditer(text):
-        rendered.append(
-            text[cursor : match.start()], style=UNTRUSTED_STYLE if in_untrusted else ""
-        )
-        token = match.group(0)
-        if token == begin:
-            in_untrusted = True
-        elif token == end:
-            in_untrusted = False
-        cursor = match.end()
-    rendered.append(text[cursor:], style=UNTRUSTED_STYLE if in_untrusted else "")
+    for segment, untrusted in split_untrusted(text, begin, end):
+        rendered.append(segment, style=UNTRUSTED_STYLE if untrusted else "")
     return rendered
 
 
-__all__ = ["UNTRUSTED_STYLE", "render_untrusted"]
+__all__ = ["UNTRUSTED_STYLE", "render_untrusted", "split_untrusted"]

@@ -2,8 +2,9 @@
 
 Every event of the session is one ``EventEnvelope`` carrying a typed payload
 model; the ``EventRegistry`` is the *single* place mapping the ``"TypeName"``
-string to that payload class (arch §5.2). The 14 built-in types of the v0.1
-taxonomy (arch §5.5 + the platform ``OutboundSecretWarn`` dock) are
+string to that payload class (arch §5.2). The 15 built-in types of the v0.1
+taxonomy (arch §5.5 + the platform ``OutboundSecretWarn`` dock + the operator
+nudge ``SubagentNudged``) are
 registered at import time; module-defined payload classes register
 themselves the same way when their module loads (§8.4).
 
@@ -76,7 +77,8 @@ class EventEnvelope(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# The 14 payload models of the v0.1 taxonomy (arch §5.5 + OutboundSecretWarn).
+# The 15 payload models of the v0.1 taxonomy (arch §5.5 + OutboundSecretWarn
+# + SubagentNudged).
 # ---------------------------------------------------------------------------
 
 _STRICT = ConfigDict(extra="forbid")  # unknown keys are rejected (arch §5.5)
@@ -203,6 +205,26 @@ class TaskCompletedPayload(BaseModel):
     summary_digest: str
 
 
+class SubagentNudgedPayload(BaseModel):
+    """The operator nudged a running delegation (§5.5, arch §9.4).
+
+    ``nudge_digest`` is the §6.8 projection of the operator's nudge text
+    (masking/budget/normalization, no untrusted wrapper — a trusted operator
+    stream like ``OperatorMessage``, D25). ``origin`` names who nudged (v0.1:
+    the operator only); ``status`` is the nudge's delivery status at journal
+    time — ``queued`` when it entered the session inbox for the running
+    delegation, the field being reserved for later transitions.
+    """
+
+    model_config = _STRICT
+
+    correlation_id: str
+    subagent: str
+    nudge_digest: str
+    origin: Literal["operator"] = "operator"
+    status: Literal["queued"] = "queued"
+
+
 class OperatorMessagePayload(BaseModel):
     """A message from the operator chat entered the system (§5.5)."""
 
@@ -321,9 +343,10 @@ class EventRegistry:
         return payload_cls.model_validate(payload_data)
 
 
-#: The 14 built-in types of the v0.1 taxonomy (arch §5.5 plus the platform
-#: ``OutboundSecretWarn`` dock), registered at import time — importing this
-#: module is the bootstrap of the taxonomy.
+#: The 15 built-in types of the v0.1 taxonomy (arch §5.5 plus the platform
+#: ``OutboundSecretWarn`` dock and the ``SubagentNudged`` nudge audit type),
+#: registered at import time — importing this module is the bootstrap of the
+#: taxonomy.
 _BUILTINS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("TargetSet", TargetSetPayload),
     ("ScopeChanged", ScopeChangedPayload),
@@ -336,6 +359,7 @@ _BUILTINS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("GuardrailBlocked", GuardrailBlockedPayload),
     ("TaskRequested", TaskRequestedPayload),
     ("TaskCompleted", TaskCompletedPayload),
+    ("SubagentNudged", SubagentNudgedPayload),
     ("OperatorMessage", OperatorMessagePayload),
     ("OperatorDecision", OperatorDecisionPayload),
     ("OutboundSecretWarn", OutboundSecretWarnPayload),
@@ -383,6 +407,7 @@ __all__ = [
     "OperatorMessagePayload",
     "OutboundSecretWarnPayload",
     "ScopeChangedPayload",
+    "SubagentNudgedPayload",
     "TargetSetPayload",
     "TaskCompletedPayload",
     "TaskRequestedPayload",

@@ -1,7 +1,8 @@
 """Event taxonomy tests: registry coverage, validation, envelope (T1.3.1).
 
-Acceptance criteria under test: the registry holds all 14 built-in types of
-arch §5.5 plus the platform ``OutboundSecretWarn`` dock, duplicate/non-model
+Acceptance criteria under test: the registry holds all 15 built-in types of
+arch §5.5 plus the platform ``OutboundSecretWarn`` dock and the ``SubagentNudged``
+nudge audit type, duplicate/non-model
 registration fails loudly, ``create`` rejects invalid payloads, and the
 envelope defaults ``correlation_id`` to ``""``.
 """
@@ -30,6 +31,7 @@ from swarmy.events.models import (
     OperatorMessagePayload,
     OutboundSecretWarnPayload,
     ScopeChangedPayload,
+    SubagentNudgedPayload,
     TargetSetPayload,
     TaskCompletedPayload,
     TaskRequestedPayload,
@@ -53,6 +55,7 @@ _BUILTIN_TYPES: frozenset[str] = frozenset(
         "OperatorMessage",
         "OperatorDecision",
         "OutboundSecretWarn",
+        "SubagentNudged",
     }
 )
 
@@ -108,9 +111,7 @@ def test_create_builds_typed_payload() -> None:
 def test_create_rejects_invalid_payload() -> None:
     """Missing required fields and unknown keys both fail validation."""
     with pytest.raises(ValidationError, match="finding_id"):
-        EventRegistry.create(
-            "FindingCandidate", {"finding_type": "xss", "endpoint_ref": None}
-        )
+        EventRegistry.create("FindingCandidate", {"finding_type": "xss", "endpoint_ref": None})
     with pytest.raises(ValidationError, match="extra"):
         EventRegistry.create(
             "FindingCandidate",
@@ -133,8 +134,12 @@ def test_create_unknown_type_raises_key_error() -> None:
 def _envelope(ts: datetime, payload: BaseModel) -> EventEnvelope:
     """Envelope factory with the boilerplate fixed."""
     return EventEnvelope(
-        id=1, ts=ts, type="TargetSet", source=EventSource.PLATFORM,
-        source_detail="test", payload=payload,
+        id=1,
+        ts=ts,
+        type="TargetSet",
+        source=EventSource.PLATFORM,
+        source_detail="test",
+        payload=payload,
     )
 
 
@@ -156,9 +161,7 @@ def test_envelope_rejects_naive_ts() -> None:
 def test_envelope_normalizes_offset_to_utc() -> None:
     """An aware non-UTC stamp is normalized to +00:00."""
     ts = datetime(2026, 1, 1, 3, 0, 0, tzinfo=timezone(timedelta(hours=3)))
-    envelope = _envelope(
-        ts, TargetSetPayload(target_id=1, base_url="https://example.com")
-    )
+    envelope = _envelope(ts, TargetSetPayload(target_id=1, base_url="https://example.com"))
     assert envelope.ts.utcoffset() == timedelta(0)
 
 
@@ -194,27 +197,65 @@ def test_all_payload_models_construct_from_spec_shapes() -> None:
             tool_args_digest="<digest>",
         ),
         TaskRequestedPayload(
-            correlation_id="c1", subagent="crawler", status="running",
+            correlation_id="c1",
+            subagent="crawler",
+            status="running",
             summary_digest="<digest>",
         ),
         TaskCompletedPayload(
-            correlation_id="c1", subagent="crawler", status="done",
+            correlation_id="c1",
+            subagent="crawler",
+            status="done",
             summary_digest="<digest>",
         ),
         OperatorMessagePayload(text_digest="<digest>"),
-        OperatorDecisionPayload(
-            request_id="req-1", decision="edit", edited_args_digest="<digest>"
-        ),
+        OperatorDecisionPayload(request_id="req-1", decision="edit", edited_args_digest="<digest>"),
         OutboundSecretWarnPayload(
             tool_name="http_get",
             request_id="0f1e2d3c4b5a69788796a5b4c3d2e1f0",
             secret_names=["api_token"],
             locations=["header:authorization"],
         ),
+        SubagentNudgedPayload(
+            correlation_id="c1",
+            subagent="crawler",
+            nudge_digest="<digest>",
+            origin="operator",
+            status="queued",
+        ),
     ]
     for model in models:
         dumped: dict[str, Any] = model.model_dump(mode="json")
         assert dumped  # each model carries its fields, enums serialized as values
+
+
+def test_subagent_nudged_payload_is_strict_and_defaults_origin() -> None:
+    """The nudge audit payload rejects unknown keys; only the operator nudges (§5.5)."""
+    payload = SubagentNudgedPayload(
+        correlation_id="c1", subagent="crawler", nudge_digest="focus on /admin", status="queued"
+    )
+    assert payload.origin == "operator"  # the v0.1 default and only origin
+    assert EventRegistry.get("SubagentNudged") is SubagentNudgedPayload
+    with pytest.raises(ValidationError, match="extra"):
+        SubagentNudgedPayload.model_validate(
+            {
+                "correlation_id": "c1",
+                "subagent": "crawler",
+                "nudge_digest": "<digest>",
+                "status": "queued",
+                "surprise": 1,
+            }
+        )
+    with pytest.raises(ValidationError, match="origin"):
+        SubagentNudgedPayload.model_validate(
+            {
+                "correlation_id": "c1",
+                "subagent": "crawler",
+                "nudge_digest": "<digest>",
+                "origin": "module",
+                "status": "queued",
+            }
+        )
 
 
 def test_outbound_secret_warn_payload_is_strict() -> None:
@@ -250,9 +291,7 @@ def test_outbound_secret_warn_matches_client_payload_shape() -> None:
 def test_unknown_event_payload_is_not_registered() -> None:
     """The decode fallback is a reader marker, never an emittable type."""
     assert "UnknownEventPayload" not in EVENT_TYPES
-    marker = UnknownEventPayload(
-        original_type="ModuleCustomEvent", raw_payload='{"x": 1}'
-    )
+    marker = UnknownEventPayload(original_type="ModuleCustomEvent", raw_payload='{"x": 1}')
     assert marker.original_type == "ModuleCustomEvent"
     with pytest.raises(ValidationError, match="extra"):
         UnknownEventPayload.model_validate(
@@ -303,6 +342,7 @@ def test_guardrail_blocked_rule_id_spellings_round_trip() -> None:
 
 def test_reset_restores_the_builtin_taxonomy() -> None:
     """F-12: reset drops module-added types, keeps exactly the built-ins."""
+
     class ProbeModulePayload(BaseModel):
         """A module-added type standing in for a loader registration."""
 

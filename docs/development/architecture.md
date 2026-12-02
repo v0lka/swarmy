@@ -252,6 +252,7 @@ swarmy2/
 │           ├── theme.py            # design tokens: the netprobe palette, the swarmy-dark Textual theme (§10.1)
 │           ├── styles.tcss         # the shared stylesheet: $variables only, the layout classes of the body grid (§10.1)
 │           ├── help.py             # the f1 key reference: the KEYS registry + HelpModal (§10.1)
+│           ├── welcome.py         # the start screen: animated logo, menu, config picker, user guide; the existing-session dialog (D49) (§10.1)
 │           ├── render.py           # §6.8 display renderer: untrusted markers → red background (§6.8)
 │           ├── state.py            # TuiState (regime, tabs/TabState, selections, input history) + SessionView (facade) (§10.2)
 │           ├── chat/
@@ -311,12 +312,12 @@ Notes:
 | `[project]` | `name = "swarmy"`, `license = "MIT"`, `requires-python = ">=3.11,<4.0"` |
 | `[project.scripts]` | `swarmy = "swarmy.cli:main"` |
 | `[project] dependencies` | `deepagents>=0.7.41,<0.8` (D18), `pydantic>=2,<3` (D9), `httpx`, `textual`, `rich`, `jinja2>=3.1`, `aiosqlite`, `langgraph-checkpoint-sqlite` |
-| `[dependency-groups] dev` | `pytest`, `pytest-asyncio`, `pytest-cov`, `ruff`, `ty` (type checker; the fallback is `mypy`, chosen in F0), `aiohttp` (fixture echo app) |
+| `[dependency-groups] dev` | `pytest`, `pytest-asyncio`, `pytest-cov`, `pytest-timeout` (the hang guard of §15.1), `ruff`, `ty` (type checker; the fallback is `mypy`, chosen in F0), `aiohttp` (fixture echo app) |
 | `[tool.hatch.build.targets.wheel]` | `packages = ["src/swarmy"]`, `force-include = {"agents" = "swarmy/agents", "skills" = "swarmy/skills"}` — the built-in modules and the orchestrator skills container from the repository root are shipped inside the package |
 | `[tool.hatch.build.targets.sdist]` | `include = ["src/swarmy", "agents", "skills", "README.md", "LICENSE", "pyproject.toml"]` — module sources and the skills container are included in the sdist |
 | `[tool.ruff]` | strict rule set in the spirit of upstream deepagents: no `Any` in domain code (`ANN401`), mandatory annotations, `I`, `UP`, `B` |
 | `[tool.ty]` / `[tool.mypy]` | strict: `disallow_any_explicit`, `disallow_untyped_defs`, `warn_return_any` |
-| `[tool.pytest.ini_options]` | `asyncio_mode = "auto"`, markers `unit` / `integration` |
+| `[tool.pytest.ini_options]` | `asyncio_mode = "auto"`, markers `unit` / `integration`, `timeout = 120` with `timeout_method = "thread"` (§15.1) |
 | `[tool.coverage.*]` | two report sources: `tests/unit` → threshold 85, `tests/integration` → 70 (`--cov-fail-under` in separate CI commands, D22) |
 
 **AD-2.** `aiosqlite` and `langgraph-checkpoint-sqlite` are added to the list of runtime
@@ -374,6 +375,22 @@ so the worker's first pass runs the orchestrator step: the mission starts withou
 typing. Without a goal file the console waits for the chat; `--resume` never
 auto-starts (the goal is already in the journal) and rejects `--goal-file`. The demo
 launchers (`scripts/run`) pass `<demo>/goal.md` in `--tui` mode too (D41).
+
+**Existing session folder (D49).** A fresh start on a folder that already holds
+`memory.sqlite` is not a fail-fast exit: `Session.open` raises the typed
+`SessionExistsError` (a `SessionError`, so tests and the headless driver keep their
+report), and `cli._launch_fresh` opens the **existing-session dialog**
+(`tui/welcome.py`: `ExistingSessionApp` → the modal `ExistingSessionScreen`, the
+same one-screen-app pattern as the start screen) — *Continue existing session*
+(the `--resume` path: the folder's own `session.yaml`, the `--model` override
+carried, no goal auto-start), *Start session anew* (the old folder is renamed to
+`<name>-<YYYYMMDD-HHMMSS>` beside the new one — nothing deleted — and the fresh
+open is retried with the same config, secrets and opening goal; a failed rename is
+a start failure, never an open against the old database) or `escape` (exit 0,
+nothing touched). Without a terminal the dialog cannot run and the typed error is
+reported as before (exit 2). `secrets.yaml` is written into the folder by the fresh
+open after the decision, so a session that is continued or cancelled keeps its own
+copy.
 
 ## 4. Domain models and shared memory
 
@@ -1450,6 +1467,29 @@ serving batches, so a long `task()` delegation never freezes the panels (D44). T
 worker starts before the opening goal (D41) is journaled, so the goal reaches the feed
 through the ordinary bus path before any step runs.
 
+Before the console there is the **start screen** (`tui/welcome.py`): `swarmy`
+with no arguments opens `SwarmyHome` — a separate Textual app showing the
+animated `resources/logo.ascii` (every glyph flickers through shades of red
+within ±10 %; at 5 fps a random twentieth of the glyphs moves one cell per
+frame and returns home on the next) over a three-item menu: **1 new scan** (a
+`DirectoryTree` picker filtered to directories and `*.yaml`/`*.yml`; the
+chosen path is returned to the CLI, resolved fail-fast and then opened in
+`SwarmyTui`), **2 help** (`docs/userguide.md` rendered full screen by
+`MarkdownViewer` in the app palette) and **3 exit**. `--help` is the only way
+to print the argparse reference; without a terminal (stdin/stdout not a TTY)
+the CLI reports the requirement and returns 2 instead of starting a Textual
+driver that has nothing to drive. Keeping the config resolution in the CLI
+keeps the TUI inside its import boundary (§2.5).
+
+The same pre-console family answers one more situation (D49): a fresh start whose
+session folder already holds `memory.sqlite` opens `ExistingSessionApp` — the modal
+`ExistingSessionScreen` over the plain background, *Continue existing session* /
+*Start session anew* (`1` / `2`, `tab` + `enter`, `esc` cancels) — before anything
+is composed. The screen is the app's default screen (no push from an empty screen),
+and its stylesheet therefore lives on the app: Textual loads a screen's own CSS only
+when it is pushed. Continue is the `--resume` path; start anew renames the old
+folder to a timestamped sibling and retries the open (§3.4).
+
 The console is **chat-centric** (spec D46, roadmap M6). A header — brand, target,
 clock, session elapsed, profile/mode and the liveness status line — sits over the
 body; a footer carries the key hints. The body has two regimes, named by
@@ -1730,6 +1770,11 @@ cli.main
 Resume (`--resume <dir>`): skip migrations (the version matches), read the journal to
 the end, restore `snapshot.interrupts` into `ApprovalQueue`, continue the runtime.
 
+A fresh start on a folder that already holds `memory.sqlite` raises
+`SessionExistsError` from `Session.open` before anything is composed; the CLI then
+asks the operator (D49, §3.4): continue → the resume path above; start anew → rename
+the old folder to `<name>-<YYYYMMDD-HHMMSS>` and retry the open.
+
 ### 13.2. A subagent calling a network tool
 
 ```
@@ -1794,6 +1839,15 @@ Gates are counted **per suite separately** (`pytest --cov=swarmy --cov-fail-unde
 in two CI commands); exceptions are spot `pragma: no cover` entries recorded in
 `[tool.coverage.report] exclude_lines`; blanket-omitting whole packages is forbidden
 (D22).
+
+**Hang guard.** Every test runs under a 120 s limit (`pytest-timeout`, thread method —
+the watchdog works on every CI platform). A test stuck in an await (a Textual message
+pump that never closes, an aiosqlite thread that never answers) must fail loudly with
+every thread's stack in the log instead of stalling the suite for as long as whoever
+runs it is willing to wait; the limit is orders of magnitude above the slowest
+legitimate test. Before a run is called a hang, compare it with the suite's real time
+budget: the unit suite alone takes several minutes (longer under machine contention),
+so an outer timeout shorter than that turns a healthy run into an apparent hang.
 
 ### 15.2. Echo app (`tests/fixtures/echo_app`, aiohttp)
 

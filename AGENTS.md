@@ -48,13 +48,13 @@ All environment management goes through **uv** (uv + lock file; the Makefile nev
 | `make test` | unit + integration suites, each with its own coverage gate |
 | `make test-fast` | all tests without gates (advisory) |
 | `make smoke` / `make smoke-py315` | `swarmy --version` + `--help` / isolated run on Python 3.15 |
-| `make run CONFIG=session.yaml [ARGS="--profile normal --mode mission"]` | run a session (`CONFIG` required). `make run-debug` adds `python -X dev` + `PYTHONBREAKPOINT` (disable with `BREAKPOINT=0`) |
+| `make run [CONFIG=session.yaml] [ARGS="--profile normal --mode mission"]` | run a session; without `CONFIG` the CLI opens the start screen (config picker). Both run targets add the optional `demo` dependency group (the DeepSeek provider of `demos/`, the same `uv run --group demo` as `scripts/run/`); `RUN_GROUPS=` opts out. `make run-debug` adds `python -X dev` + `PYTHONBREAKPOINT` (disable with `BREAKPOINT=0`) |
 | `make build` | sdist + wheel into `dist/` |
 | `make lock` / `make lock-check` | refresh / verify `uv.lock` after editing `pyproject.toml` |
 | `make upgrade-deepagents` | procedure: changelog review → bump lock → full `make check` |
 | `make clean` / `make clean-all` | remove artifacts / also remove `.venv` |
 
-Overridable variables: `TYPECHECKER=ty|mypy`, `UNIT_COVERAGE=85`, `INTEGRATION_COVERAGE=70`, `PYTHON_VERSION=3.15`, `CONFIG`, `ARGS`, `BREAKPOINT`; also `PACKAGE`, `SRC_DIR`, `TESTS_DIR`, `AGENTS_DIR`, `UV`.
+Overridable variables: `TYPECHECKER=ty|mypy`, `UNIT_COVERAGE=85`, `INTEGRATION_COVERAGE=70`, `PYTHON_VERSION=3.15`, `CONFIG`, `ARGS`, `BREAKPOINT`, `RUN_GROUPS=demo`; also `PACKAGE`, `SRC_DIR`, `TESTS_DIR`, `AGENTS_DIR`, `UV`.
 
 ## Quality gates (non-negotiable)
 

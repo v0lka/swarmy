@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import re
+import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from swarmy import cli
 from swarmy.tui.app import SwarmyTui
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 pytestmark = pytest.mark.unit
 
@@ -246,3 +246,325 @@ def _raise_on_resume(exc: Exception) -> object:
         raise exc
 
     return staticmethod(fake_resume)
+
+
+# ---------------------------------------------------------------------------
+# The start screen (no arguments): --help stays the only CLI reference.
+# ---------------------------------------------------------------------------
+
+
+def test_no_arguments_without_a_terminal_reports_and_exits_two(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """No args + no TTY: no usage on stdout, a clear error on stderr, exit 2."""
+    code = cli.main([])
+    assert code == 2
+    captured = capsys.readouterr()
+    assert "usage: swarmy" not in captured.out
+    assert "requires a terminal" in captured.err
+
+
+def test_no_arguments_with_a_terminal_runs_the_start_screen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No args + TTY: the chosen config reaches the ordinary open path."""
+    chosen = Path("/tmp/chosen-session.yaml")
+    opened: list[Path] = []
+
+    async def fake_home() -> Path | None:
+        return chosen
+
+    def fake_open(path: Path, **kwargs: object) -> int:
+        opened.append(path)
+        return 0
+
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(sys, "stdout", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(cli, "_run_home", fake_home)
+    monkeypatch.setattr(cli, "_open_config", fake_open)
+    assert cli.main([]) == 0
+    assert opened == [chosen]
+
+
+def test_start_screen_exit_returns_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The start screen exiting without a config returns 0 and opens nothing."""
+
+    async def fake_home() -> None:
+        return None
+
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(sys, "stdout", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(cli, "_run_home", fake_home)
+    monkeypatch.setattr(
+        cli,
+        "_open_config",
+        lambda *args: pytest.fail("exit must not open a config"),
+    )
+    assert cli.main([]) == 0
+
+
+# ---------------------------------------------------------------------------
+# D49: a fresh start on a folder that already holds a session → the dialog,
+# not an error. Continue = the --resume path; Start anew = archive + retry.
+# ---------------------------------------------------------------------------
+
+#: What ``Session.open`` raises for an existing folder (``_prepare_session_dir``).
+_EXISTS_MESSAGE = (
+    "session directory s already contains memory.sqlite; "
+    "resume it with --resume or start in a fresh directory"
+)
+
+
+def _existing_session_dir(tmp_path: Path) -> Path:
+    """A session folder that already holds a database — the D49 trigger."""
+    session_dir = tmp_path / "s"
+    session_dir.mkdir()
+    (session_dir / "memory.sqlite").write_bytes(b"SQLite format 3\x00old session")
+    return session_dir
+
+
+def _open_fails_once(exc: Exception, session: object, opened: list[dict[str, object]]) -> object:
+    """``Session.open`` stand-in: the first call raises ``exc``, later ones record and return."""
+    calls = 0
+
+    async def fake_open(**kwargs: object) -> object:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise exc
+        opened.append(kwargs)
+        return session
+
+    return staticmethod(fake_open)
+
+
+def test_existing_session_without_a_terminal_fails_fast(
+    tmp_path: Path,
+    guard_ui: list[bool],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No terminal for the dialog: the typed error is reported (exit 2), the folder untouched."""
+    from swarmy.core.session import SessionExistsError
+
+    config = _write_minimal_config(tmp_path / "session.yaml")
+    session_dir = _existing_session_dir(tmp_path)
+    monkeypatch.setattr(cli, "_has_terminal", lambda: False)
+    monkeypatch.setattr(
+        "swarmy.core.session.Session.open", _raise_on_open(SessionExistsError(_EXISTS_MESSAGE))
+    )
+    code = cli.main([str(config), "--session-dir", str(session_dir)])
+    assert code == 2
+    assert guard_ui == []
+    err = capsys.readouterr().err
+    assert "session could not be opened" in err
+    assert "already contains memory.sqlite" in err
+    assert (session_dir / "memory.sqlite").read_bytes().endswith(b"old session")
+    assert {path.name for path in tmp_path.iterdir()} == {"session.yaml", "s"}
+
+
+def test_existing_session_dialog_continue_resumes_with_the_model_override(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """“Continue” is the --resume path (the --model override carried); no second fresh open."""
+    from swarmy.core.session import SessionExistsError
+    from swarmy.tui.welcome import ExistingSessionChoice
+
+    config = _write_minimal_config(tmp_path / "session.yaml")
+    session_dir = _existing_session_dir(tmp_path)
+    monkeypatch.setattr(
+        "swarmy.core.session.Session.open", _raise_on_open(SessionExistsError(_EXISTS_MESSAGE))
+    )
+    asked: list[tuple[Path, Path]] = []
+    resumed: list[tuple[Path, str | None]] = []
+
+    async def fake_ask(session_dir: Path, archive: Path) -> ExistingSessionChoice:
+        asked.append((session_dir, archive))
+        return ExistingSessionChoice.RESUME
+
+    async def fake_resume(session_dir: Path, model: str | None) -> int:
+        resumed.append((session_dir, model))
+        return 7
+
+    async def no_console(*args: object, **kwargs: object) -> int:
+        pytest.fail("continue must not run the fresh console")
+
+    monkeypatch.setattr(cli, "_has_terminal", lambda: True)
+    monkeypatch.setattr(cli, "_ask_existing_session", fake_ask)
+    monkeypatch.setattr(cli, "_launch_resume", fake_resume)
+    monkeypatch.setattr(cli, "_run_console", no_console)
+    code = cli.main([str(config), "--session-dir", str(session_dir), "--model", "openai:gpt-4o"])
+    assert code == 7
+    assert resumed == [(session_dir, "openai:gpt-4o")]
+    assert asked[0][0] == session_dir
+    assert asked[0][1].parent == session_dir.parent  # the archive is a sibling
+    assert asked[0][1].name.startswith("s-")
+    assert (session_dir / "memory.sqlite").exists()  # the old session untouched
+
+
+def test_existing_session_dialog_start_anew_archives_and_opens_fresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """“Start anew” moves the old folder to a timestamped sibling and opens the fresh one."""
+    from swarmy.core.session import SessionExistsError
+    from swarmy.tui.welcome import ExistingSessionChoice
+
+    config = _write_minimal_config(tmp_path / "session.yaml")
+    (tmp_path / "goal.md").write_text("map the API", encoding="utf-8")
+    session_dir = _existing_session_dir(tmp_path)
+    session = object()
+    opened: list[dict[str, object]] = []
+    consoles: list[tuple[object, str | None]] = []
+    monkeypatch.setattr(
+        "swarmy.core.session.Session.open",
+        _open_fails_once(SessionExistsError(_EXISTS_MESSAGE), session, opened),
+    )
+
+    async def fake_ask(session_dir: Path, archive: Path) -> ExistingSessionChoice:
+        return ExistingSessionChoice.ANEW
+
+    async def fake_console(composed: object, *, opening_goal: str | None = None) -> int:
+        consoles.append((composed, opening_goal))
+        return 0
+
+    monkeypatch.setattr(cli, "_has_terminal", lambda: True)
+    monkeypatch.setattr(cli, "_ask_existing_session", fake_ask)
+    monkeypatch.setattr(cli, "_run_console", fake_console)
+    assert cli.main([str(config), "--session-dir", str(session_dir)]) == 0
+    archives = [path for path in tmp_path.iterdir() if path.is_dir() and path.name.startswith("s-")]
+    assert len(archives) == 1
+    assert re.fullmatch(r"s-\d{8}-\d{6}", archives[0].name)
+    # moved, not deleted: the old database rides along
+    assert (archives[0] / "memory.sqlite").read_bytes().endswith(b"old session")
+    assert not (session_dir / "memory.sqlite").exists()
+    assert len(opened) == 1  # one retry against the freed folder
+    assert opened[0]["session_dir"] == session_dir
+    assert consoles == [(session, "map the API")]  # the goal auto-starts the new session
+
+
+def test_existing_session_dialog_cancel_opens_nothing(
+    tmp_path: Path, guard_ui: list[bool], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``escape`` in the dialog opens nothing and leaves the folder untouched (exit 0)."""
+    from swarmy.core.session import SessionExistsError
+
+    config = _write_minimal_config(tmp_path / "session.yaml")
+    session_dir = _existing_session_dir(tmp_path)
+    monkeypatch.setattr(
+        "swarmy.core.session.Session.open", _raise_on_open(SessionExistsError(_EXISTS_MESSAGE))
+    )
+
+    async def fake_ask(session_dir: Path, archive: Path) -> None:
+        return None
+
+    async def no_resume(*args: object, **kwargs: object) -> int:
+        pytest.fail("cancel must not resume")
+
+    monkeypatch.setattr(cli, "_has_terminal", lambda: True)
+    # the real CLI seam runs; only the Textual app behind it is replaced
+    monkeypatch.setattr("swarmy.tui.welcome.ask_existing_session", fake_ask)
+    monkeypatch.setattr(cli, "_launch_resume", no_resume)
+    assert cli.main([str(config), "--session-dir", str(session_dir)]) == 0
+    assert guard_ui == []
+    assert (session_dir / "memory.sqlite").exists()
+    assert {path.name for path in tmp_path.iterdir()} == {"session.yaml", "s"}
+
+
+def test_existing_session_archive_failure_never_opens_the_old_database(
+    tmp_path: Path,
+    guard_ui: list[bool],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A folder that cannot be moved aside is a start failure, never a fresh open."""
+    from swarmy.core.session import SessionExistsError
+    from swarmy.tui.welcome import ExistingSessionChoice
+
+    config = _write_minimal_config(tmp_path / "session.yaml")
+    session_dir = _existing_session_dir(tmp_path)
+    clash = tmp_path / "s-clash"
+    (clash / "evidence").mkdir(parents=True)  # non-empty: a rename onto it fails everywhere
+    monkeypatch.setattr(
+        "swarmy.core.session.Session.open", _raise_on_open(SessionExistsError(_EXISTS_MESSAGE))
+    )
+    monkeypatch.setattr(cli, "_archive_target", lambda folder: clash)
+
+    async def fake_ask(session_dir: Path, archive: Path) -> ExistingSessionChoice:
+        return ExistingSessionChoice.ANEW
+
+    monkeypatch.setattr(cli, "_has_terminal", lambda: True)
+    monkeypatch.setattr(cli, "_ask_existing_session", fake_ask)
+    assert cli.main([str(config), "--session-dir", str(session_dir)]) == 2
+    assert guard_ui == []
+    assert "cannot move the existing session folder" in capsys.readouterr().err
+    assert (session_dir / "memory.sqlite").exists()
+
+
+def test_archive_target_is_a_timestamped_sibling(tmp_path: Path) -> None:
+    """The archive is ``<folder>-<YYYYMMDD-HHMMSS>`` next to the folder (D49)."""
+    target = cli._archive_target(tmp_path / "swarmy-session")
+    assert target.parent == tmp_path
+    assert re.fullmatch(r"swarmy-session-\d{8}-\d{6}", target.name)
+
+
+def test_existing_session_retry_failure_is_rendered(
+    tmp_path: Path,
+    guard_ui: list[bool],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A start failure of the retried open (after the archive) is the ordinary report."""
+    from swarmy.core.session import SessionExistsError
+    from swarmy.modules.registry import ModuleLoadError
+    from swarmy.tui.welcome import ExistingSessionChoice
+
+    config = _write_minimal_config(tmp_path / "session.yaml")
+    session_dir = _existing_session_dir(tmp_path)
+    problems: list[Exception] = [SessionExistsError(_EXISTS_MESSAGE), ModuleLoadError(["boom"])]
+
+    async def fake_open(**kwargs: object) -> object:
+        raise problems.pop(0)
+
+    async def fake_ask(session_dir: Path, archive: Path) -> ExistingSessionChoice:
+        return ExistingSessionChoice.ANEW
+
+    monkeypatch.setattr("swarmy.core.session.Session.open", staticmethod(fake_open))
+    monkeypatch.setattr(cli, "_has_terminal", lambda: True)
+    monkeypatch.setattr(cli, "_ask_existing_session", fake_ask)
+    assert cli.main([str(config), "--session-dir", str(session_dir)]) == 2
+    assert guard_ui == []
+    err = capsys.readouterr().err
+    assert "session could not be opened" in err
+    assert "boom" in err
+
+
+def test_archive_session_dir_moves_the_folder_and_reports_a_clash(tmp_path: Path) -> None:
+    """A rename, not a delete; a clash is a problem string and the folder stays in place."""
+    session_dir = tmp_path / "s"
+    (session_dir / "evidence").mkdir(parents=True)
+    (session_dir / "memory.sqlite").write_bytes(b"db")
+    archive = tmp_path / "s-20260102-030405"
+    assert cli._archive_session_dir(session_dir, archive) is None
+    assert not session_dir.exists()
+    assert (archive / "evidence").is_dir()
+    assert (archive / "memory.sqlite").read_bytes() == b"db"
+    # again, onto the non-empty archive: nothing moves
+    session_dir.mkdir()
+    (session_dir / "memory.sqlite").write_bytes(b"db2")
+    problem = cli._archive_session_dir(session_dir, archive)
+    assert problem is not None
+    assert "cannot move the existing session folder" in problem
+    assert (session_dir / "memory.sqlite").read_bytes() == b"db2"
+    assert (archive / "memory.sqlite").read_bytes() == b"db"
+
+
+def test_persist_secrets_copies_a_present_config_only(tmp_path: Path) -> None:
+    """No secrets → nothing written; secrets → ``secrets.yaml`` in the folder, loadable."""
+    from swarmy.core.config import SecretsConfig, load_secrets
+
+    session_dir = tmp_path / "s"
+    cli._persist_secrets(session_dir, None)
+    assert not session_dir.exists()
+    secrets = SecretsConfig(tokens={"api_key": "sk-test-value"})
+    cli._persist_secrets(session_dir, secrets)
+    assert load_secrets(session_dir / "secrets.yaml") == secrets

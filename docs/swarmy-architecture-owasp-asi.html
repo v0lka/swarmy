@@ -1,0 +1,1424 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Swarmy · Architecture and OWASP ASI Security</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #242832;
+  --rail: #1b1f27;
+  --panel: #20252e;
+  --well: #181d25;
+  --line: #394351;
+  --text: #e7edf5;
+  --muted: #b2bfce;
+  --dim: #9aa9bd;
+  --blue: #83baf5;
+  --cyan: #83d4d8;
+  --green: #aedb91;
+  --violet: #d3a9f3;
+  --amber: #f0bf88;
+  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  --rail-width: 224px;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.53 var(--sans); }
+[hidden] { display: none !important; }
+a, button { -webkit-tap-highlight-color: transparent; }
+button { font: inherit; color: inherit; cursor: pointer; }
+a { color: var(--blue); text-underline-offset: .2em; }
+a:hover { color: var(--text); }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+h1, h2, h3, p, figure { margin: 0; }
+h1, h2, h3 { line-height: 1.12; }
+code, kbd { font-family: var(--mono); overflow-wrap: anywhere; }
+p code, li code, td code { font-size: .88em; color: var(--cyan); }
+kbd { border: 1px solid var(--line); border-radius: 4px; background: var(--well); padding: 2px 6px; color: var(--muted); font-size: .75rem; }
+.skip { position: fixed; z-index: 20; top: .75rem; left: .75rem; transform: translateY(-200%); padding: .6rem; background: var(--well); }
+.skip:focus { transform: none; }
+.deck { display: grid; grid-template-columns: var(--rail-width) minmax(0, 1fr); min-height: 100vh; min-height: 100dvh; }
+.rail { background: var(--rail); border-right: 1px solid var(--line); padding: 23px 15px 20px; position: sticky; top: 0; align-self: start; height: 100vh; height: 100dvh; display: flex; flex-direction: column; min-height: 0; z-index: 3; }
+.brand { display: flex; align-items: center; gap: 12px; color: var(--text); text-decoration: none; font: 700 1.28rem var(--mono); margin: 0 8px; width: fit-content; }
+.mark { display: inline-grid; place-items: center; transform: rotate(45deg); width: 14px; height: 14px; border: 1px solid var(--green); margin: 0 3px; }
+.mark::after { content: ''; width: 6px; height: 6px; background: var(--green); }
+.rail-meta { color: var(--dim); margin: 8px 8px 15px; font: .67rem/1.45 var(--mono); letter-spacing: .04em; }
+.rail nav { overflow: auto; scrollbar-width: thin; padding: 2px 2px 5px; }
+.nav-group { padding: 2px 0; }
+.nav-group + .nav-group { margin-top: 6px; }
+.nav-label { margin: 8px 8px 4px; color: var(--dim); text-transform: uppercase; font: .65rem var(--mono); letter-spacing: .07em; }
+.nav-link { display: flex; align-items: center; gap: 8px; min-height: 31px; border-left: 2px solid transparent; border-radius: 4px; padding: 4px 7px; color: var(--muted); font-size: .78rem; line-height: 1.2; text-decoration: none; }
+.nav-link span { font: .65rem var(--mono); color: var(--dim); min-width: 3.9ch; }
+.nav-link:hover { background: #282f3a; color: var(--text); }
+.nav-link[aria-current] { border-left-color: var(--blue); background: #2b3747; color: var(--text); }
+.nav-link[aria-current] span { color: var(--blue); }
+.menu-toggle { display: none; }
+.workspace { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; }
+.js .workspace { height: 100vh; height: 100dvh; }
+.top, .foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--bg); padding-inline: clamp(20px, 4vw, 68px); }
+.top { min-height: 56px; border-bottom: 1px solid var(--line); }
+.breadcrumb, .snapshot { font: .73rem var(--mono); color: var(--dim); }
+.breadcrumb { color: var(--muted); }
+.snapshot { white-space: nowrap; }
+.stage { min-width: 0; }
+.js .stage { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.slide { max-width: 1320px; margin: auto; padding: clamp(24px, 3.8vw, 57px) clamp(20px, 4vw, 68px) clamp(30px, 4vw, 58px); }
+.slide:focus, .slide h1:focus, .slide h2:focus { outline: none; }
+.slide-header { margin-bottom: clamp(21px, 3vw, 36px); }
+.kicker { margin-bottom: 11px; color: var(--accent, var(--blue)); font: 650 .77rem/1.4 var(--mono); letter-spacing: .075em; text-transform: uppercase; }
+.slide-header h2 { font-size: clamp(2.1rem, 3.8vw, 3.65rem); letter-spacing: -.05em; max-width: 29ch; text-wrap: balance; }
+.deck-lede { color: var(--muted); margin-top: 12px; max-width: 73ch; font-size: clamp(.95rem, 1.28vw, 1.16rem); }
+.hero { min-height: min(660px, calc(100dvh - 118px)); display: grid; align-content: center; }
+.hero-inner { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .86fr); gap: clamp(25px, 5vw, 78px); align-items: center; }
+.hero h1 { font-size: clamp(3rem, 5.25vw, 5.6rem); font-weight: 720; letter-spacing: -.066em; line-height: 1.015; }
+.hero h1 span { display: block; color: var(--blue); }
+.hero .deck-lede { max-width: 38ch; margin-top: 21px; }
+.actions { margin-top: 26px; display: flex; align-items: center; flex-wrap: wrap; gap: 10px 20px; }
+.primary, .secondary { display: inline-flex; align-items: center; gap: 12px; justify-content: center; min-height: 44px; font-weight: 680; text-decoration: none; }
+.primary { padding: 10px 14px; background: var(--blue); border: 1px solid var(--blue); color: var(--well); border-radius: 7px; }
+.primary:hover { color: var(--well); background: #afd6ff; }
+.secondary { color: var(--text); }
+.secondary:hover { color: var(--blue); }
+.hero-board { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; box-shadow: 0 12px 40px #11151c32; }
+.board-label { padding: 12px 17px; display: flex; justify-content: space-between; align-items: center; gap: 10px; background: var(--well); border-bottom: 1px solid var(--line); font: .73rem var(--mono); }
+.board-label span:last-child { color: var(--green); }
+.dotted { background-image: radial-gradient(#4b596a 0.65px, transparent .75px); background-size: 15px 15px; }
+.hero-schematic { padding: 23px 15px 25px; display: grid; justify-items: center; }
+.hero-node { text-align: center; padding: 9px 13px; border-radius: 6px; outline: 1px solid var(--line); background: var(--well); font: .82rem var(--mono); }
+.hero-node strong { color: var(--accent, var(--text)); }
+.hero-node.center { outline-color: #5b7a9e; padding: 12px 15px; }
+.hero-branches { display: grid; width: 100%; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; position: relative; }
+.hero-branches::before { content: ''; border-top: 1px solid #6b7787; position: absolute; top: 0; left: 16.66%; right: 16.66%; }
+.hero-branches a { position: relative; margin-top: 13px; text-decoration: none; overflow-wrap: anywhere; }
+.hero-branches a::before { content: ''; border-left: 1px solid #6b7787; height: 13px; bottom: 100%; left: 50%; position: absolute; }
+.hero-branches a:hover { outline-color: var(--accent); }
+.wire { color: var(--dim); line-height: 1; display: grid; place-items: center; min-height: 27px; }
+.board-foot { border-top: 1px solid var(--line); padding: 12px 15px; display: flex; justify-content: center; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: .76rem; }
+.board-foot span::before { content: ''; display: inline-block; margin-right: 6px; height: 6px; width: 6px; border-radius: 50%; background: var(--accent); vertical-align: 2px; }
+.cover-note { margin-top: clamp(30px, 5vw, 64px); border-top: 1px solid var(--line); padding-top: 14px; color: var(--dim); font-size: .84rem; }
+.blue { --accent: var(--blue); }
+.cyan { --accent: var(--cyan); }
+.green { --accent: var(--green); }
+.violet { --accent: var(--violet); }
+.amber { --accent: var(--amber); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.split { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 18px; align-items: stretch; }
+.details-panel { padding: clamp(17px, 2.2vw, 28px); }
+.details-panel h3 { font-size: 1.38rem; margin-bottom: 9px; }
+.details-panel p { color: var(--muted); }
+.details-panel p + p { margin-top: 13px; }
+.layer-figure { padding: 15px; }
+.layer { display: grid; grid-template-columns: 2.4rem minmax(0, 1fr); gap: 10px; align-items: center; background: var(--well); text-align: left; width: 100%; padding: 10px 11px; border-radius: 7px; border: 1px solid var(--line); }
+.layer b { color: var(--accent); font: 700 .88rem var(--mono); }
+.layer strong, .layer small { display: block; }
+.layer strong { font-size: .98rem; }
+.layer small { margin-top: 3px; font-size: .79rem; color: var(--muted); }
+.layer:hover, .step:hover { border-color: var(--accent); }
+.layer[aria-pressed=true], .step[aria-pressed=true] { border-color: var(--accent); background: #293442; }
+.layer-figure .wire { min-height: 22px; }
+.boundaries { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.boundary { background: #202630; min-width: 0; padding: 11px 13px; border-left: 2px solid var(--accent); }
+.boundary b { font-size: .85rem; display: block; }
+.boundary p { margin-top: 3px; color: var(--muted); font-size: .82rem; }
+.stepper { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 23px; margin-bottom: 13px; }
+.step { text-align: left; min-width: 0; padding: 12px; background: var(--well); border: 1px solid var(--line); border-radius: 7px; position: relative; line-height: 1.2; overflow-wrap: anywhere; }
+.step:not(:last-child)::after { content: '→'; position: absolute; top: 50%; transform: translateY(-50%); right: -20px; color: var(--dim); pointer-events: none; }
+.step b { display: block; font: 650 .74rem var(--mono); color: var(--accent); margin-bottom: 6px; }
+.flow-details { min-height: 113px; }
+.metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; border-block: 1px solid var(--line); margin-top: 16px; }
+.metric { padding: 10px; }
+.metric + .metric { border-left: 1px solid var(--line); }
+.metric strong { display: block; color: var(--blue); font: 700 clamp(1.05rem, 2.1vw, 1.75rem) var(--mono); }
+.metric span { display: block; color: var(--muted); font-size: .78rem; line-height: 1.28; margin-top: 4px; }
+.fig-note { margin-top: 8px; color: var(--dim); font-size: .8rem; }
+.callout { margin-top: 15px; border: 1px solid #725741; border-left: 3px solid var(--amber); border-radius: 7px; padding: 12px 15px; font-size: .93rem; background: #2a2527; }
+.callout b { display: block; color: var(--amber); margin-bottom: 3px; }
+.callout p { color: var(--text); }
+.data-fork { margin-top: 14px; }
+.selector { display: flex; flex-wrap: wrap; gap: 7px; }
+.selector button { padding: 6px 11px; border: 1px solid var(--line); background: var(--well); border-radius: 6px; color: var(--muted); }
+.selector button:hover, .selector button[aria-pressed=true] { border-color: var(--accent, var(--blue)); color: var(--text); background: #293442; }
+.profile-toolbar { display: flex; flex-wrap: wrap; gap: 11px 24px; margin-bottom: 15px; }
+.selector-label { display: block; color: var(--muted); margin-bottom: 5px; font-size: .8rem; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: .86rem; }
+th { color: var(--muted); text-align: left; }
+tbody tr:last-child > * { border-bottom: 0; }
+.gated { color: var(--amber); }
+.clear { color: var(--muted); }
+.profile-result { padding: 10px 14px; color: var(--muted); border-top: 1px solid var(--line); font-size: .87rem; }
+.handoff { display: flex; flex-wrap: wrap; gap: 5px 13px; margin-top: 12px; align-items: center; font-size: .86rem; color: var(--muted); }
+.handoff span:not(:last-child)::after { content: '→'; margin-left: 13px; color: var(--blue); }
+.matrix-tools { margin-top: -6px; margin-bottom: 15px; }
+.matrix { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 13px; }
+.matrix a { display: grid; grid-template-columns: 3.55rem minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 10px 11px; min-height: 68px; color: var(--text); text-decoration: none; }
+.matrix a:hover { border-color: var(--accent); }
+.matrix-id { color: var(--accent); font: 700 .78rem var(--mono); }
+.matrix-title { display: block; font-weight: 670; font-size: .91rem; line-height: 1.23; }
+.matrix small { display: block; color: var(--muted); font-size: .74rem; margin-top: 4px; line-height: 1.25; }
+.matrix-arrow { color: var(--accent); }
+.asi .slide-header h2 { max-width: 35ch; }
+.asi .slide-header { margin-bottom: 20px; }
+.asi-name { font: .8rem/1.5 var(--mono); color: var(--muted); margin-top: 10px; }
+.asi-grid { display: grid; grid-template-columns: minmax(0, .75fr) minmax(0, 1.25fr); gap: 14px; }
+.risk-panel { padding: 16px 17px; }
+.risk-panel h3, .controls h3 { font-size: 1.05rem; }
+.risk-panel p { color: var(--muted); font-size: .94rem; margin-top: 6px; }
+.track { list-style: none; margin: 13px 0 4px; padding: 0; display: grid; gap: 16px; }
+.track li { position: relative; display: flex; align-items: center; min-height: 33px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 5px; background: var(--well); font: .76rem/1.25 var(--mono); }
+.track li:last-child { border-color: var(--accent); color: var(--accent); }
+.track li:not(:last-child)::after { content: '↓'; color: var(--dim); position: absolute; inset: auto auto -17px 12px; }
+.controls { padding: 15px 17px; }
+.controls ul { list-style: none; margin: 6px 0 0; padding: 0; }
+.controls li { padding: 8px 1px 9px 15px; position: relative; color: var(--muted); font-size: .92rem; }
+.controls li + li { border-top: 1px solid var(--line); }
+.controls li::before { content: ''; position: absolute; width: 5px; height: 5px; background: var(--accent); border-radius: 50%; left: 0; top: 16px; }
+.controls li strong { display: block; color: var(--text); margin-bottom: 2px; }
+.asi-actions { display: flex; flex-wrap: wrap; gap: 7px 19px; margin-top: 13px; font-size: .84rem; }
+.refs { margin-top: 14px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
+.refs summary { padding: 8px 11px; font-size: .83rem; color: var(--blue); cursor: pointer; }
+.refs ul { padding: 4px 14px 12px 31px; margin: 0; }
+.refs li { padding: 2px 0; color: var(--muted); font-size: .8rem; }
+.refs li code { color: var(--text); }
+.closing { display: grid; gap: 9px; }
+.closing div { display: grid; grid-template-columns: minmax(0, 13rem) minmax(0, 1fr); gap: 11px 20px; border-left: 3px solid var(--accent); padding: 12px 15px; }
+.closing h3 { font-size: 1rem; color: var(--accent); }
+.closing p { color: var(--muted); font-size: .93rem; }
+.method { margin-top: 15px; color: var(--muted); font-size: .88rem; max-width: 80ch; }
+.foot { display: none; }
+.js .foot { display: flex; min-height: 56px; border-top: 1px solid var(--line); }
+.foot button { border: 1px solid var(--line); border-radius: 6px; background: var(--well); padding: 5px 10px; min-height: 35px; color: var(--text); font-size: .84rem; }
+.foot button:not(:disabled):hover { border-color: var(--blue); }
+.foot button:disabled { opacity: .46; cursor: default; }
+.counter { color: var(--muted); font: .75rem var(--mono); white-space: nowrap; }
+.foot-middle { display: flex; align-items: center; gap: 12px; }
+.progress { width: clamp(55px, 9vw, 136px); height: 4px; border-radius: 10px; background: var(--line); overflow: hidden; }
+.progress span { background: var(--blue); display: block; height: 100%; width: 0; transition: width 180ms ease-out; }
+.sr { position: absolute; height: 1px; width: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.noscript { padding: 10px 22px; color: var(--muted); }
+.coordination-map { overflow: hidden; }
+.coordination-grid { display: grid; justify-items: center; padding: 15px; }
+.coordination-node { display: block; min-width: 0; padding: 9px 10px; text-align: center; border: 1px solid var(--line); border-radius: 6px; background: var(--well); }
+.coordination-node strong { display: block; color: var(--accent); font-size: .88rem; line-height: 1.3; }
+.coordination-node small { display: block; color: var(--muted); font-size: .75rem; line-height: 1.35; margin-top: 3px; }
+button.coordination-node:hover, .coordination-node[aria-pressed=true] { border-color: var(--accent); background: #293442; }
+.coordination-flow { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 5px; min-height: 29px; font-size: .76rem; color: var(--muted); }
+.coordination-flow span { color: var(--blue); }
+.coordination-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; }
+.coordination-notes p { font-size: .93rem; }
+.judge-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; margin-bottom: 15px; }
+.judge-facts div { min-width: 0; border-top: 2px solid var(--violet); padding: 8px 11px 9px; background: var(--panel); }
+.judge-facts code { display: block; font-size: .79rem; color: var(--violet); margin-bottom: 3px; }
+.judge-facts span { display: block; font-size: .82rem; color: var(--muted); }
+.judge-switch, .inventory-switch { margin-bottom: 9px; }
+.judge-detail, .inventory, .trust-notes { padding: 14px 16px; }
+.judge-detail h3, .inventory h3, .trust-notes h3 { font-size: 1.15rem; }
+.judge-detail p, .trust-notes p { color: var(--muted); font-size: .91rem; margin-top: 8px; }
+.judge-verdicts { display: grid; gap: 5px; margin: 11px 0 0; }
+.judge-verdicts div { display: grid; grid-template-columns: minmax(8.7rem, .24fr) minmax(0, 1fr); gap: 7px; padding: 6px 9px; background: var(--well); border-radius: 4px; }
+.judge-verdicts dt { font-size: .79rem; color: var(--violet); }
+.judge-verdicts dd { margin: 0; font-size: .85rem; color: var(--muted); }
+.inventory-tables { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 12px 20px; }
+.inventory-tables h4 { font-size: .84rem; margin: 12px 0 4px; color: var(--blue); }
+.inventory dl { margin: 0; display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); gap: 0 9px; }
+.inventory dt, .inventory dd { margin: 0; padding-block: 4px; border-bottom: 1px solid var(--line); }
+.inventory dt { font: .78rem/1.45 var(--mono); color: var(--text); overflow-wrap: anywhere; }
+.inventory dd { color: var(--muted); font-size: .79rem; }
+.trust-slide .slide-header { margin-bottom: 18px; }
+.trust-figure { overflow: hidden; background: var(--well); }
+.trust-scroll { overflow-x: auto; scrollbar-width: thin; }
+.trust-scroll:focus-visible { outline-offset: -3px; }
+.trust-map { display: block; width: 100%; min-width: 810px; height: auto; }
+.trust-zone-fill { opacity: .8; }
+.trust-boundary { fill: none; stroke: #8d7ba3; stroke-width: 1.3; stroke-dasharray: 6 5; }
+.trust-boundary.inside { stroke: #a399ac; }
+.trust-zone-name, .trust-boundary-name { fill: #b6a4c7; font: 650 11px var(--mono); letter-spacing: .05em; }
+.trust-boundary-name { font-size: 9px; }
+.trust-arrows path { fill: none; stroke: #90a5bb; stroke-width: 1.5; marker-end: url(#trust-arrow); }
+.trust-arrows path.both { marker-start: url(#trust-arrow); }
+.trust-node rect { fill: #252e3a; stroke: #58677a; stroke-width: 1.15; }
+.trust-node.human rect { stroke: #9dc982; }
+.trust-node.vendor rect { stroke: #8bb9e7; }
+.trust-node.target rect { stroke: #dbb286; }
+.trust-node.storage rect { fill: #282632; stroke: #9d8caf; }
+.trust-node text { fill: #e7edf5; font: 660 14px var(--sans); text-anchor: middle; }
+.trust-node text.trust-node-sub { fill: #b2bfce; font: 11px var(--sans); }
+.trust-mark { cursor: pointer; }
+.trust-mark path { fill: none; stroke: #d3a9f3; stroke-width: 1; }
+.trust-mark circle { fill: #d3a9f3; stroke: #181d25; stroke-width: 1.3; }
+.trust-mark rect { fill: #322942; stroke: #967cb0; }
+.trust-mark text { fill: #f0e2fb; font: 650 10.6px var(--mono); text-anchor: middle; }
+.trust-mark:hover rect, .trust-mark.selected rect { fill: #543c70; stroke: #e7c2ff; }
+.trust-mark.selected circle { fill: #f1d8ff; }
+.trust-caption { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 9px 13px; border-top: 1px solid var(--line); color: var(--muted); font-size: .78rem; }
+.trust-caption span { display: inline-flex; gap: 7px; align-items: center; }
+.trust-key { font: .86rem var(--mono); color: var(--violet); }
+.trust-key.boundary-key { width: 1.2rem; border-top: 1px dashed var(--violet); }
+.trust-key.flow-key { color: var(--muted); }
+.trust-key.badge-key { border: 1px solid var(--violet); border-radius: 3px; padding: 0 3px; font-size: .68rem; }
+.trust-picker { margin: 12px 0 8px; --accent: var(--violet); }
+.trust-picker button { font-size: .82rem; }
+.trust-picker code { color: var(--violet); }
+.trust-risk-links { font-family: var(--mono); }
+@media (max-width: 950px) {
+  :root { --rail-width: 192px; }
+  .hero-inner { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .hero-board { max-width: 560px; }
+  .inventory-tables, .coordination-split { grid-template-columns: minmax(0, 1fr); }
+  .inventory-tables { gap: 3px; }
+}
+@media (max-width: 740px) {
+  .deck { grid-template-columns: minmax(0, 1fr); }
+  .rail { height: auto; padding: 10px 15px; border-right: 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .brand { margin: 0 3px; font-size: 1rem; }
+  .rail-meta { display: none; }
+  .rail nav { grid-column: 1 / -1; max-height: 53vh; margin-top: 8px; padding: 0; }
+  .js .rail nav { display: none; position: absolute; top: 100%; inset-inline: 0; margin: 0; padding: 5px 15px 11px; background: var(--rail); border-bottom: 1px solid var(--line); }
+  .js .rail.menu-open nav { display: block; }
+  .js .menu-toggle { display: inline-block; border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; background: var(--well); color: var(--text); font-size: .8rem; }
+  .js .workspace { height: calc(100dvh - 53px); }
+  .top, .js .foot { min-height: 46px; }
+  .slide { padding-top: 23px; }
+  .hero { min-height: 0; }
+  .hero h1 { max-width: 12ch; }
+  .cover-note { margin-top: 25px; }
+  .foot-middle kbd { display: none; }
+}
+@media (max-width: 510px) {
+  h2 { overflow-wrap: anywhere; }
+  .snapshot { font-size: .64rem; }
+  .breadcrumb { font-size: .68rem; }
+  .split, .matrix, .asi-grid, .closing div { grid-template-columns: minmax(0, 1fr); }
+  .boundaries { grid-template-columns: minmax(0, 1fr); }
+  .metric { padding-inline: 5px; }
+  .metric span { font-size: .69rem; }
+  .stepper { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .step:not(:last-child)::after { display: none; }
+  .hero-schematic { padding-inline: 10px; }
+  .hero-node { font-size: .72rem; }
+  .hero h1 { font-size: clamp(2.4rem, 9.5vw, 3rem); }
+  .flow-details { min-height: 0; }
+  .judge-facts { grid-template-columns: minmax(0, 1fr); }
+  .judge-verdicts div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .inventory dl { grid-template-columns: minmax(0, 1fr); }
+  .inventory dt { border-bottom: 0; padding-bottom: 0; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+@media print {
+  :root { color-scheme: dark; }
+  body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .deck, .workspace, .js .workspace, .stage { display: block; height: auto; overflow: visible; }
+  .rail, .top, .js .foot, .actions, .matrix-tools, .profile-toolbar { display: none !important; }
+  .slide, .slide[hidden] { display: block !important; break-before: page; break-inside: avoid; min-height: auto; max-width: none; padding: 25px; }
+  .slide:first-of-type { break-before: auto; }
+  .matrix a[hidden] { display: grid !important; }
+  .slide-header h2 { font-size: 32px; }
+  .hero h1 { font-size: 45px; }
+}
+
+</style>
+</head>
+<body>
+<a class="skip" href="#stage">Skip to slide content</a>
+<div class="deck">
+  <aside class="rail">
+    <a class="brand" href="#overview"><span class="mark" aria-hidden="true"></span>swarmy</a>
+    <div class="rail-meta">ARCHITECTURE / SECURITY</div>
+    <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="deck-nav">Contents</button>
+    <nav id="deck-nav" aria-label="Slides">
+      <div class="nav-group">
+        <p class="nav-label">Architecture</p>
+        <a class="nav-link" href="#overview">Overview</a>
+        <a class="nav-link" href="#architecture">Layers and boundaries</a>
+        <a class="nav-link" href="#coordination">Agent coordination</a>
+        <a class="nav-link" href="#perimeter">Network perimeter</a>
+        <a class="nav-link" href="#context">Data and context</a>
+        <a class="nav-link" href="#hitl">Operator decisions</a>
+        <a class="nav-link" href="#judge">LLM judge</a>
+        <a class="nav-link" href="#tool-inventory">Built-in tools</a>
+      </div>
+      <div class="nav-group">
+        <p class="nav-label">OWASP ASI 2026</p>
+        <a class="nav-link" href="#matrix">Threat map</a>
+        <a class="nav-link" href="#trust-model">Threat model</a>
+        <a class="nav-link" href="#asi01"><span>ASI01</span>Goal hijacking</a>
+<a class="nav-link" href="#asi02"><span>ASI02</span>Tool misuse</a>
+<a class="nav-link" href="#asi03"><span>ASI03</span>Identity and privileges</a>
+<a class="nav-link" href="#asi04"><span>ASI04</span>Supply chain</a>
+<a class="nav-link" href="#asi05"><span>ASI05</span>Code execution</a>
+<a class="nav-link" href="#asi06"><span>ASI06</span>Memory poisoning</a>
+<a class="nav-link" href="#asi07"><span>ASI07</span>Inter-agent communication</a>
+<a class="nav-link" href="#asi08"><span>ASI08</span>Cascading failures</a>
+<a class="nav-link" href="#asi09"><span>ASI09</span>Operator trust</a>
+<a class="nav-link" href="#asi10"><span>ASI10</span>Rogue agents</a>
+      </div>
+      <div class="nav-group"><a class="nav-link" href="#conclusion">Findings and sources</a></div>
+    </nav>
+  </aside>
+
+  <div class="workspace">
+    <header class="top">
+      <span class="breadcrumb">Architecture and security</span>
+      <span class="snapshot">v0.1.0 / e76f5ea</span>
+    </header>
+    <main id="stage" class="stage" tabindex="-1">
+      <noscript><p class="noscript">All slides are available below. Enable JavaScript for slide navigation and interactive diagrams.</p></noscript>
+      <section id="overview" class="slide hero" aria-labelledby="overview-title" data-crumb="Overview">
+        <div class="hero-inner">
+          <div>
+            <p class="kicker">OWASP Top 10 for Agentic Applications 2026</p>
+            <h1 id="overview-title" tabindex="-1">Architecture <span>and security</span></h1>
+            <p class="deck-lede">How Swarmy constrains agent actions and what risks remain across the ten OWASP ASI categories.</p>
+            <div class="actions">
+              <a class="primary" href="#architecture">Explore the architecture <span aria-hidden="true">→</span></a>
+              <a class="secondary" href="#matrix">Open the ASI map <span aria-hidden="true">↗</span></a>
+            </div>
+          </div>
+          <figure class="hero-board" aria-labelledby="cover-diagram">
+            <figcaption class="board-label" id="cover-diagram"><span>Security controls</span><span>SWARMY / v0.1</span></figcaption>
+            <div class="hero-schematic dotted">
+              <div class="hero-node green"><strong>Operator</strong></div>
+              <span class="wire" aria-hidden="true">↓</span>
+              <div class="hero-node center blue"><strong>Orchestrator + subagents</strong></div>
+              <span class="wire" aria-hidden="true">↓</span>
+              <div class="hero-branches">
+                <a class="hero-node blue" href="#perimeter"><strong>Guardrails</strong></a>
+                <a class="hero-node cyan" href="#context"><strong>Context projector</strong></a>
+                <a class="hero-node violet" href="#hitl"><strong>HITL</strong></a>
+              </div>
+            </div>
+            <div class="board-foot"><span class="blue">Actions</span><span class="cyan">Model inputs</span><span class="violet">Approvals</span></div>
+          </figure>
+        </div>
+        <p class="cover-note">Swarmy local working copy based on <code>e76f5ea</code> · December 2, 2026</p>
+      </section>
+
+      <section id="architecture" class="slide" aria-labelledby="architecture-title" data-crumb="Layers and boundaries">
+        <header class="slide-header">
+          <p class="kicker">Architecture / components</p>
+          <h2 id="architecture-title" tabindex="-1">A session assembles three layers in one process</h2>
+          <p class="deck-lede">Swarmy is a local web penetration testing tool for a single operator. Select a layer to see its role in the security architecture.</p>
+        </header>
+        <div class="split" data-switch>
+          <div class="panel layer-figure dotted" role="group" aria-label="Swarmy layers">
+            <button type="button" class="layer violet" data-select="layer-ui" aria-controls="layer-ui" aria-pressed="false"><b>L2</b><span><strong>CLI and Textual console</strong><small>Launch, monitoring, and decisions</small></span></button>
+            <span class="wire" aria-hidden="true">↓</span>
+            <button type="button" class="layer blue" data-select="layer-core" aria-controls="layer-core" aria-pressed="true"><b>L1</b><span><strong>Swarmy core</strong><small>Session, tools, rules, and memory</small></span></button>
+            <span class="wire" aria-hidden="true">↓</span>
+            <button type="button" class="layer cyan" data-select="layer-graph" aria-controls="layer-graph" aria-pressed="false"><b>L0</b><span><strong>deepagents / LangGraph</strong><small>Graph, delegation, middleware, and checkpoints</small></span></button>
+          </div>
+          <div class="panel details-panel" aria-live="polite">
+            <div id="layer-ui" data-choice><h3>Operator boundary</h3><p>The CLI opens or resumes a <code>Session</code> and launches Textual. The console reads data and submits decisions through <code>SessionView</code>.</p><p>Related risks include <a href="#asi09">ASI09</a> and <a href="#asi10">ASI10</a>.</p></div>
+            <div id="layer-core" data-choice><h3>Session composition</h3><p><code>Session</code> creates the shared HTTP client, limiter, projector, and stores. The core applies execution rules, while <code>ModuleLoader</code> assembles each agent's toolset.</p><p>Related risks include <a href="#asi02">ASI02</a>, <a href="#asi04">ASI04</a> and <a href="#asi08">ASI08</a>.</p></div>
+            <div id="layer-graph" data-choice><h3>Execution control</h3><p><code>Engine</code> builds the graph with <code>create_deep_agent</code>. Delegation uses <code>task()</code>, approvals use <code>interrupt_on</code>, and a SQLite checkpointer persists graph state.</p><p>Related risks include <a href="#asi07">ASI07</a> and <a href="#asi09">ASI09</a>.</p></div>
+          </div>
+        </div>
+        <div class="boundaries">
+          <div class="boundary blue"><b>Test target</b><p>External HTTP traffic goes through the platform client. Target responses are untrusted.</p></div>
+          <div class="boundary cyan"><b>Model provider</b><p>A separate external channel carries part of the session context to the model.</p></div>
+          <div class="boundary amber"><b>User modules</b><p>Python code runs in-process with the operator's privileges. Installing a module crosses a trust boundary.</p></div>
+        </div>
+        <details class="refs"><summary>Repository references</summary><ul>
+          <li><code>src/swarmy/cli.py:325–370</code> — entry point and console launch</li>
+          <li><code>src/swarmy/core/session.py:634–794</code> — session assembly</li>
+          <li><code>src/swarmy/core/engine.py:382–392</code> — graph assembly</li>
+          <li><code>tests/unit/test_architecture.py</code> — import boundary checks</li>
+        </ul></details>
+      </section>
+
+      <section id="coordination" class="slide violet" aria-labelledby="coordination-title" data-crumb="Agent coordination">
+  <header class="slide-header">
+    <p class="kicker">Architecture / swarm coordination</p>
+    <h2 id="coordination-title" tabindex="-1">The orchestrator delegates and agents share results through memory</h2>
+    <p class="deck-lede">Select a node to see how tasks, results, and events move through the session.</p>
+  </header>
+  <div class="split coordination-split" data-switch>
+    <figure class="panel coordination-map" aria-labelledby="coordination-caption">
+      <figcaption class="board-label" id="coordination-caption"><span>Coordination paths</span><span>One session</span></figcaption>
+      <div class="coordination-grid dotted">
+        <button type="button" class="coordination-node blue" data-select="coord-task" aria-controls="coord-task" aria-pressed="true">
+          <strong>Orchestrator</strong><small>Chooses an agent and receives its result</small>
+        </button>
+        <div class="coordination-flow"><span aria-hidden="true">↓</span><code>task()</code> <span aria-hidden="true">· ↑</span> result</div>
+        <div class="coordination-pair">
+          <div class="coordination-node blue"><strong>Specialist subagent</strong><small>Matches the task's specialization</small></div>
+          <button type="button" class="coordination-node violet" data-select="coord-generalist" aria-controls="coord-generalist" aria-pressed="false">
+            <strong><code>generalist</code></strong><small>Runs when no specialist matches</small>
+          </button>
+        </div>
+        <div class="coordination-pair coordination-channel">
+          <div class="coordination-flow"><span aria-hidden="true">↕</span> <code>memory_*</code></div>
+          <div class="coordination-flow"><span aria-hidden="true">↓</span> <code>emit_event</code></div>
+        </div>
+        <div class="coordination-pair">
+          <button type="button" class="coordination-node cyan" data-select="coord-memory" aria-controls="coord-memory" aria-pressed="false">
+            <strong>Shared memory</strong><small>Writes and reads session records</small>
+          </button>
+          <button type="button" class="coordination-node green" data-select="coord-events" aria-controls="coord-events" aria-pressed="false">
+            <strong>Journal → EventBus</strong><small>Notifications to the console and orchestrator</small>
+          </button>
+        </div>
+      </div>
+    </figure>
+    <div class="panel details-panel coordination-notes" aria-live="polite">
+      <div id="coord-task" data-choice>
+        <h3>Tasks go to subagents and results return to the orchestrator</h3>
+        <p>The orchestrator chooses a role by its <code>description</code> and passes the objective through <code>task()</code>. Separate delegations can run in parallel. Each subagent starts with an isolated context by default. <code>fork</code> mode lets it use the parent's context.</p>
+        <p>The projector processes the text of the result. The <code>correlation_id</code> links a delegation to its events and is preserved when the same interrupted call resumes.</p>
+      </div>
+      <div id="coord-generalist" data-choice>
+        <h3>The orchestrator launches a generalist on demand</h3>
+        <p><code>ModuleLoader</code> adds the <code>generalist</code> role when the session is assembled. If no specialist matches, the orchestrator uses <code>task()</code> to start a separate <code>generalist</code> instance for that task.</p>
+        <p><code>generalist</code> uses the platform tools and shared guardrails. Its manifest also requires operator approval for state-changing HTTP operations. <a href="#tool-inventory">Tools by role</a></p>
+      </div>
+      <div id="coord-memory" data-choice>
+        <h3>Subagents communicate through shared records</h3>
+        <p>One subagent saves an observation through <code>memory_*</code>. Another subagent or the orchestrator reads it through the shared memory API when needed. The projector prepares the returned text for the caller's context.</p>
+        <p>Delegation contexts and shared domain memory are stored separately. <a href="#context">Data and context</a></p>
+      </div>
+      <div id="coord-events" data-choice>
+        <h3>Events report progress</h3>
+        <p>Events, including <code>TaskRequested</code> and <code>TaskCompleted</code>, are written to the journal before publication. A module can emit the event types it declares. The console subscribes to the bus, and runtime policies determine which notifications reach the orchestrator.</p>
+        <p>A subagent learns about a peer's result through shared memory or a new task from the orchestrator. <a href="#asi07">Inter-agent communication risks</a></p>
+      </div>
+    </div>
+  </div>
+  <details class="refs"><summary>Repository references</summary><ul>
+    <li><code>src/swarmy/core/prompts.py:43–50</code> and <code>src/swarmy/core/prompts.py:112–128</code> — role selection by specialization</li>
+    <li><code>src/swarmy/modules/loader.py:1004–1032</code> and <code>src/swarmy/modules/generalist.py:116–140</code> — generalist assembly and restrictions</li>
+    <li><code>src/swarmy/core/runtime.py:467–516</code> and <code>src/swarmy/core/runtime.py:549–587</code> — delegation lifecycle and correlation</li>
+    <li><code>src/swarmy/core/session.py:1179–1186</code>, <code>src/swarmy/events/emit.py:75–113</code> and <code>src/swarmy/core/runtime.py:847–876</code> — shared memory, events, and notifications</li>
+    <li><code>docs/development/architecture.md §8.8, §9.4</code> — generalist, parallel delegation, and context modes</li>
+  </ul></details>
+</section>
+
+
+      <section id="perimeter" class="slide" aria-labelledby="perimeter-title" data-crumb="Network perimeter">
+        <header class="slide-header">
+          <p class="kicker">Architecture / network egress</p>
+          <h2 id="perimeter-title" tabindex="-1">Every HTTP hop is checked before connecting</h2>
+          <p class="deck-lede">Select a stage in the standard Swarmy tool path. Configuration determines when the judge and approvals apply.</p>
+        </header>
+        <div data-switch>
+          <div class="stepper" role="group" aria-label="Stages of a network call">
+            <button type="button" class="step blue" data-select="net-tool" aria-controls="net-tool" aria-pressed="true"><b>01 / GRAPH</b>Tool call checks</button>
+            <button type="button" class="step blue" data-select="net-scope" aria-controls="net-scope" aria-pressed="false"><b>02 / CLIENT</b>Scope and DNS</button>
+            <button type="button" class="step blue" data-select="net-budget" aria-controls="net-budget" aria-pressed="false"><b>03 / HOP</b>Shared limits</button>
+            <button type="button" class="step cyan" data-select="net-response" aria-controls="net-response" aria-pressed="false"><b>04 / RESPONSE</b>Data and redirects</button>
+          </div>
+          <div class="panel details-panel flow-details" aria-live="polite">
+            <div id="net-tool" data-choice><h3>Invariants → engine rules → module rules</h3><p>A single deterministic denial blocks the call. The <a href="#judge">LLM judge</a>, when enabled, can flag or escalate a call after those checks. Guardrails still apply after a HITL decision.</p></div>
+            <div id="net-scope" data-choice><h3>Allowed target, method, and address</h3><p>The client checks the scheme, host, port, exclusion markers, and hop rules. It pins verified DNS addresses for the session and preserves the hostname for SNI. Subnet checks apply when the configuration specifies <code>ip_subnets</code>.</p></div>
+            <div id="net-budget" data-choice><h3>All delegations share one limiter</h3><p>Each hop uses the shared request budget, acquires a global concurrency slot, and is subject to the per-host rate limit. The HTTP client sets connect, read, write, and pool timeouts.</p></div>
+            <div id="net-response" data-choice><h3>A redirect starts a new hop</h3><p>The client handles redirects explicitly. It checks the next address and acquires capacity again. When evidence capture is enabled, Swarmy stores raw traffic locally and sends a projected result to the model.</p></div>
+          </div>
+        </div>
+        <figure>
+          <div class="metrics" aria-label="Default network limits">
+            <div class="metric"><strong>5</strong><span>hops/s per host</span></div>
+            <div class="metric"><strong>8</strong><span>concurrent hops</span></div>
+            <div class="metric"><strong>5 000</strong><span>slots per run</span></div>
+            <div class="metric"><strong>5</strong><span>redirects per chain</span></div>
+          </div>
+          <figcaption class="fig-note">These are configuration defaults. The limiter keeps its counter in memory and resets it when a session opens or resumes.</figcaption>
+        </figure>
+        <details class="refs"><summary>Repository references</summary><ul>
+          <li><code>src/swarmy/guardrails/pipeline.py:419–505</code> — order of rules and judge evaluation</li>
+          <li><code>src/swarmy/tools/http/client.py:685–851</code> — validation, sending, and redirect handling</li>
+          <li><code>src/swarmy/tools/scope.py:426–454</code> — DNS addresses and subnet configuration</li>
+          <li><code>src/swarmy/core/config.py:265–276</code> — default limits</li>
+          <li><code>src/swarmy/core/session.py:643–653</code> — limiter initialization</li>
+        </ul></details>
+      </section>
+
+      <section id="context" class="slide cyan" aria-labelledby="context-title" data-crumb="Data and context">
+        <header class="slide-header">
+          <p class="kicker">Architecture / trust boundary</p>
+          <h2 id="context-title" tabindex="-1">Raw evidence and model context follow separate paths</h2>
+          <p class="deck-lede">The projector transforms text from tools and other supported input paths before it reaches the model. Select a step to inspect it.</p>
+        </header>
+        <div data-switch>
+          <div class="stepper" role="group" aria-label="Projection stages">
+            <button type="button" class="step" data-select="ctx-mask" aria-controls="ctx-mask" aria-pressed="true"><b>01</b>Masking</button>
+            <button type="button" class="step" data-select="ctx-budget" aria-controls="ctx-budget" aria-pressed="false"><b>02</b>Text budget</button>
+            <button type="button" class="step" data-select="ctx-mark" aria-controls="ctx-mark" aria-pressed="false"><b>03</b>Marking</button>
+            <button type="button" class="step" data-select="ctx-normalize" aria-controls="ctx-normalize" aria-pressed="false"><b>04</b>Normalization</button>
+          </div>
+          <div class="panel details-panel flow-details" aria-live="polite">
+            <div id="ctx-mask" data-choice><h3>Secrets are masked before truncation</h3><p>Known values and recognizable formats are masked first. This prevents a secret fragment from surviving at the byte limit.</p></div>
+            <div id="ctx-budget" data-choice><h3>Size limits depend on the data class</h3><p>The projector applies a byte budget and notes truncation. The raw source retains its contents within the limits of its own capture path.</p></div>
+            <div id="ctx-mark" data-choice><h3>The platform marks untrusted text</h3><p>The projector neutralizes matching markers inside the text and adds its own boundaries around untrusted content. Operator messages retain their trusted role.</p></div>
+            <div id="ctx-normalize" data-choice><h3>Control and hidden characters are normalized</h3><p>Normalization makes control characters less useful for concealing meaning. The model still interprets the remaining text.</p></div>
+          </div>
+        </div>
+        <div class="boundaries data-fork">
+          <div class="boundary cyan"><b>Model context</b><p>Projected HTTP, memory, and delegation results, plus notifications.</p></div>
+          <div class="boundary amber"><b>Memory and evidence/</b><p>SQLite with FTS5 and checkpoints, plus raw traffic when capture is enabled. Files are unencrypted at rest.</p></div>
+          <div class="boundary violet"><b>Journal and TUI</b><p>Structured events and masked digests for supported internal flows.</p></div>
+        </div>
+        <details class="refs"><summary>Repository references</summary><ul>
+          <li><code>src/swarmy/tools/projector.py:353–436</code> — the four projection steps</li>
+          <li><code>src/swarmy/tools/projector.py:506–574</code> — text returned by tools</li>
+          <li><code>src/swarmy/tools/http/client.py:834–868</code> — traffic capture and preview projection</li>
+          <li><code>src/swarmy/core/session.py:643–661</code> — storage, search, and projection</li>
+        </ul></details>
+      </section>
+
+      <section id="hitl" class="slide violet" aria-labelledby="hitl-title" data-crumb="Operator decisions">
+        <header class="slide-header">
+          <p class="kicker">Architecture / human in the loop</p>
+          <h2 id="hitl-title" tabindex="-1">The profile determines which actions require approval</h2>
+          <p class="deck-lede">Switch the profile and mode to see the orchestrator's baseline rules. Modules and the judge can add approval requirements.</p>
+        </header>
+        <div class="profile-toolbar">
+          <div><span class="selector-label" id="profile-label">Risk profile</span><div class="selector" role="group" aria-labelledby="profile-label">
+            <button type="button" data-profile="paranoid" aria-pressed="false">paranoid</button><button type="button" data-profile="normal" aria-pressed="true">normal</button><button type="button" data-profile="yolo" aria-pressed="false">yolo</button>
+          </div></div>
+          <div><span class="selector-label" id="mode-label">Orchestrator mode</span><div class="selector" role="group" aria-labelledby="mode-label">
+            <button type="button" data-mode="interactive" aria-pressed="true">interactive</button><button type="button" data-mode="mission" aria-pressed="false">mission</button>
+          </div></div>
+        </div>
+        <div class="panel table-wrap">
+          <table>
+            <caption class="sr">Approval requirements by risk class</caption>
+            <thead><tr><th scope="col">Risk class or decision point</th><th scope="col">Requirement before execution</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>passive</code></th><td class="clear" data-risk="passive">No approval required</td></tr>
+              <tr><th scope="row"><code>network-write</code></th><td class="clear" data-risk="network_write">No approval required</td></tr>
+              <tr><th scope="row"><code>verify</code></th><td class="gated" data-risk="verify">Approval required</td></tr>
+              <tr><th scope="row"><code>destructive</code></th><td class="gated" data-risk="destructive">Approval required</td></tr>
+              <tr><th scope="row"><code>update_finding_status</code> · separate decision point</th><td class="gated" data-risk="significant">Approval required</td></tr>
+            </tbody>
+          </table>
+          <p id="profile-result" class="profile-result" aria-live="polite">normal + interactive · default configuration.</p>
+        </div>
+        <div class="handoff" aria-label="Approval flow">
+          <span>Graph interrupt</span><span>Approval card and queue</span><span>Approve / Edit / Reject</span><span>Record the decision and resume</span>
+        </div>
+        <p class="fig-note">Subagents follow the profile and any gates added by their module. The <code>interactive</code> overlay applies to the orchestrator graph in v0.1.</p>
+        <details class="refs"><summary>Repository references</summary><ul>
+          <li><code>src/swarmy/core/config.py:387–405</code> — default settings</li>
+          <li><code>src/swarmy/core/hitl.py:78–201</code> — profiles and mode-specific gates</li>
+          <li><code>src/swarmy/core/hitl.py:706–804</code> — decision, recording, and resume</li>
+          <li><code>src/swarmy/modules/loader.py:1320–1358</code> — module gates can only be added</li>
+        </ul></details>
+      </section>
+
+      <section id="judge" class="slide violet" aria-labelledby="judge-title" data-crumb="LLM judge">
+  <header class="slide-header">
+    <p class="kicker">Architecture / GuardrailPipeline</p>
+    <h2 id="judge-title" tabindex="-1">The judge can pause an entire class of tool calls</h2>
+    <p class="deck-lede">The optional <code>LlmJudge</code> is shared across the session. A deterministic denial stands regardless of the model's verdict.</p>
+  </header>
+  <div class="judge-facts" aria-label="Judge configuration">
+    <div><code>judge.model</code><span>Unset by default. Specifies a separate judge model.</span></div>
+    <div><code>judge.tools</code><span>Risk classes to review before execution. An empty list leaves post-call review and existing class gates in effect.</span></div>
+    <div><code>confidence_threshold / timeout_s</code><span>Default threshold of 0.7 and timeout of 15 seconds.</span></div>
+  </div>
+  <div data-switch>
+    <div class="selector judge-switch" role="group" aria-label="Judge stages">
+      <button type="button" data-select="judge-before" aria-controls="judge-before" aria-pressed="true">Before execution</button>
+      <button type="button" data-select="judge-after" aria-controls="judge-after" aria-pressed="false">After execution</button>
+      <button type="button" data-select="judge-decision" aria-controls="judge-decision" aria-pressed="false">Operator decision</button>
+    </div>
+    <div class="panel judge-detail" aria-live="polite">
+      <div id="judge-before" data-choice>
+        <h3>Deterministic rules run before the judge</h3>
+        <div class="handoff"><span>Deterministic rules</span><span>Escalation registry</span><span>Judge model for selected classes</span></div>
+        <dl class="judge-verdicts">
+          <div><dt><code>ok</code></dt><dd>The call can proceed.</dd></div>
+          <div><dt><code>flag</code></dt><dd>A flag is recorded in the journal. Low-confidence escalations and unparseable text responses are also logged as flags.</dd></div>
+          <div><dt><code>escalate_hitl</code></dt><dd>At or above the confidence threshold, the call is stopped and the class awaits a decision. A model call error or timeout escalates with confidence 1.0.</dd></div>
+        </dl>
+        <p>The adapter looks up the tool's risk class in <code>ToolRegistry</code>. The judge model receives the tool name, class, and projected arguments.</p>
+      </div>
+      <div id="judge-after" data-choice>
+        <h3>Post-call review runs in the background</h3>
+        <div class="handoff"><span>Projected result text</span><span>Instruction-like text heuristic</span><span>Background request to the judge</span></div>
+        <p>A heuristic match starts a background review of the text in the <code>ToolMessage</code>. The judge receives up to 2,000 characters of the result. The <code>judge.tools</code> list applies only to pre-call review.</p>
+        <p>An escalation affects subsequent calls in the class. The completed action and its result remain in place. <code>Session.close()</code> waits for background reviews before closing storage and the event bus.</p>
+      </div>
+      <div id="judge-decision" data-choice>
+        <h3>The queue holds one entry per escalated tool class</h3>
+        <div class="handoff"><span>Class paused</span><span>State persisted</span><span>Queue <code>origin="judge"</code></span><span>Operator decision</span></div>
+        <dl class="judge-verdicts">
+          <div><dt><code>approve / edit</code></dt><dd>Clear the pending gate for the class. The next call goes through the rules again. The call stopped by the judge does not resume automatically.</dd></div>
+          <div><dt><code>reject</code></dt><dd>Replaces the pending gate with a standing denial for the class.</dd></div>
+          <div><dt><code>resume</code></dt><dd>Restores standing denials and requeues unresolved escalations.</dd></div>
+        </dl>
+        <p>Flags and escalations are written to the journal with <code>layer="judge"</code>. The shared facts table holds the records used for recovery. <a href="#asi06">Memory trust boundary</a></p>
+      </div>
+    </div>
+  </div>
+  <p class="fig-note">The judge is wired into the graph middleware. HTTP hop checks run deterministically. This adapter reviews tools registered in <code>ToolRegistry</code> only.</p>
+  <details class="refs"><summary>Repository references</summary><ul>
+    <li><code>src/swarmy/core/config.py:346–358</code> — configuration and defaults</li>
+    <li><code>src/swarmy/guardrails/pipeline.py:476–529</code> — wiring for both review stages</li>
+    <li><code>src/swarmy/guardrails/judge.py:264–375</code> — pre-call and post-call verdicts</li>
+    <li><code>src/swarmy/guardrails/judge.py:425–468</code> — timeout and response parsing</li>
+    <li><code>src/swarmy/core/session.py:914–1107</code> — queue, persistence, and recovery</li>
+    <li><code>src/swarmy/core/session.py:1121–1163</code> — filtering by registration and risk class</li>
+  </ul></details>
+</section>
+
+
+      <section id="tool-inventory" class="slide blue" aria-labelledby="tool-inventory-title" data-crumb="Built-in tools">
+  <header class="slide-header">
+    <p class="kicker">Architecture / tool interfaces</p>
+    <h2 id="tool-inventory-title" tabindex="-1">Tool availability depends on the agent's role</h2>
+    <p class="deck-lede">Select a group to see the full inventory for Swarmy v0.1.0 and its pinned deepagents 0.7.41 dependency.</p>
+  </header>
+  <div data-switch>
+    <div class="selector inventory-switch" role="group" aria-label="Built-in tool groups">
+      <button type="button" data-select="tools-platform" aria-controls="tools-platform" aria-pressed="true">Platform · 15</button>
+      <button type="button" data-select="tools-harness" aria-controls="tools-harness" aria-pressed="false">Graph harness · 9</button>
+      <button type="button" data-select="tools-modules" aria-controls="tools-modules" aria-pressed="false">Modules · 9</button>
+    </div>
+    <div class="panel inventory">
+      <div id="tools-platform" data-choice>
+        <h3>Shared and role-specific Swarmy tools</h3>
+        <div class="inventory-tables">
+          <div>
+            <h4>Swarmy orchestrator and subagents</h4>
+            <dl>
+              <dt>memory_search</dt><dd>Searches session records using SQLite FTS5.</dd>
+              <dt>memory_get</dt><dd>Reads a record by type and ID.</dd>
+              <dt>memory_upsert_endpoint</dt><dd>Inserts or updates an endpoint and its parameters.</dd>
+              <dt>memory_save_finding</dt><dd>Saves a finding and its evidence references.</dd>
+              <dt>memory_link_attack_node</dt><dd>Stores nodes and edges in the findings graph.</dd>
+              <dt>memory_add_fact</dt><dd>Saves a structured assertion.</dd>
+              <dt>memory_add_note</dt><dd>Saves a text observation.</dd>
+              <dt>update_finding_status</dt><dd>Verifies or rejects a finding.</dd>
+              <dt>session_info</dt><dd>Reads session scope, mode, budget, and progress.</dd>
+              <dt>emit_event</dt><dd>Publishes a typed event. Subagents must declare its type.</dd>
+            </dl>
+          </div>
+          <div>
+            <h4>Swarmy subagents</h4>
+            <dl>
+              <dt>http_get</dt><dd>Sends HTTP GET through the shared network perimeter.</dd>
+              <dt>http_post</dt><dd>Sends HTTP POST through the shared network perimeter.</dd>
+              <dt>http_put</dt><dd>Sends HTTP PUT through the shared network perimeter.</dd>
+              <dt>http_delete</dt><dd>Sends HTTP DELETE through the shared network perimeter.</dd>
+            </dl>
+            <p class="fig-note">The HTTP risk class is <code>passive</code> for GET and <code>network-write</code> for the other methods. A module manifest can require approval. <a href="#hitl">HITL matrix</a></p>
+            <h4>Orchestrator in CLI sessions</h4>
+            <dl><dt>generate_report</dt><dd>Builds a draft <code>report.md</code> from session memory.</dd></dl>
+          </div>
+        </div>
+      </div>
+      <div id="tools-harness" data-choice>
+        <h3>Tools added by the graph harness</h3>
+        <div class="inventory-tables">
+          <div>
+            <h4>Filesystem middleware for the orchestrator and subagents</h4>
+            <dl>
+              <dt>ls</dt><dd>Lists files and directories.</dd>
+              <dt>read_file</dt><dd>Reads a file.</dd>
+              <dt>write_file</dt><dd>Creates or writes a file.</dd>
+              <dt>edit_file</dt><dd>Edits a file.</dd>
+              <dt>delete</dt><dd>Deletes a file if the backend supports deletion.</dd>
+              <dt>glob</dt><dd>Finds files by path pattern.</dd>
+              <dt>grep</dt><dd>Searches file contents.</dd>
+            </dl>
+            <p class="fig-note">Regular files live in <code>StateBackend</code>. Skill routes are read-only. <code>execute</code> requires a command-capable backend. Swarmy does not configure one here.</p>
+          </div>
+          <div>
+            <h4>Orchestrator</h4>
+            <dl>
+              <dt>task</dt><dd>Delegates a task to a subagent in the deepagents graph.</dd>
+              <dt>write_todos</dt><dd>Updates the plan shown in the console.</dd>
+            </dl>
+            <h4>deepagents agent <code>general-purpose</code></h4>
+            <p class="fig-note">The default deepagents profile adds this role automatically. It receives the supplied orchestrator tools and filesystem middleware with inherited <code>interrupt_on</code>. Swarmy <code>generalist</code> is assembled separately and receives the subagent toolset.</p>
+          </div>
+        </div>
+      </div>
+      <div id="tools-modules" data-choice>
+        <h3>Local tools in built-in modules</h3>
+        <div class="inventory-tables">
+          <div>
+            <h4><code>crawler</code></h4>
+            <dl>
+              <dt>parse_robots_txt</dt><dd>Parses directives and sitemap references.</dd>
+              <dt>parse_sitemap_xml</dt><dd>Parses an XML sitemap.</dd>
+              <dt>extract_links</dt><dd>Extracts links from HTML.</dd>
+              <dt>extract_forms</dt><dd>Extracts forms and fields from HTML.</dd>
+            </dl>
+          </div>
+          <div>
+            <h4><code>xss-detector</code></h4>
+            <dl>
+              <dt>make_marker</dt><dd>Creates an identifiable marker.</dd>
+              <dt>build_probe_url</dt><dd>Constructs a URL for a reflection check.</dd>
+              <dt>plan_payloads</dt><dd>Prepares variants of test strings.</dd>
+              <dt>analyze_reflection</dt><dd>Classifies reflection in the supplied text.</dd>
+              <dt>safe_payload_report</dt><dd>Reports what remained unchanged in the supplied text.</dd>
+            </dl>
+          </div>
+        </div>
+        <p class="fig-note">These functions operate on supplied data and are classified as <code>passive</code>. The virtual <code>generalist</code> uses platform tools without a module of its own.</p>
+      </div>
+    </div>
+  </div>
+  <details class="refs"><summary>References in the repository and pinned deepagents</summary><ul>
+    <li><code>src/swarmy/core/session.py:1165–1273</code> — Swarmy toolsets by role</li>
+    <li><code>src/swarmy/tools/platform.py:491–505</code> and <code>src/swarmy/tools/http/tools.py:36–43</code> — tool names and HTTP risk classes</li>
+    <li><code>src/swarmy/core/engine.py:253–281</code> and <code>src/swarmy/cli.py:386–395</code> — plan and report wiring</li>
+    <li><code>src/swarmy/modules/loader.py:379–392</code> and <code>src/swarmy/modules/loader.py:966–1031</code> — module exports and assembly of <code>generalist</code></li>
+    <li><code>agents/crawler/tools/parsers.py:403–414</code>, <code>agents/xss-detector/tools/marker.py:207–216</code> and <code>agents/xss-detector/tools/reflection.py:317–324</code> — exported functions</li>
+    <li><code>deepagents 0.7.41 / graph.py:848–940</code> and <code>middleware/filesystem.py:2112–2127, 3149–3172</code> — default agent and filesystem capabilities</li>
+  </ul></details>
+</section>
+
+
+      <section id="matrix" class="slide" aria-labelledby="matrix-title" data-crumb="ASI threat map">
+        <header class="slide-header">
+          <p class="kicker">OWASP ASI 2026 / control mapping</p>
+          <h2 id="matrix-title" tabindex="-1">Map of the ten threats</h2>
+          <p class="deck-lede">Each card shows the main architectural control for a threat. Open it for the safeguards, their limits, and source references.</p>
+        </header>
+        <div class="matrix-tools selector" role="group" aria-label="Filter by control area">
+          <button type="button" data-filter="All threats" aria-pressed="true">All threats</button>
+          <button type="button" class="cyan" data-filter="Context" aria-pressed="false">Context</button>
+          <button type="button" class="blue" data-filter="Execution" aria-pressed="false">Execution</button>
+          <button type="button" class="amber" data-filter="Trust" aria-pressed="false">Trust</button>
+          <button type="button" class="violet" data-filter="Coordination" aria-pressed="false">Coordination</button>
+        </div>
+        <p class="sr" id="matrix-status" role="status">Threats shown: 10</p>
+        <div class="matrix"><a href="#asi01" class="panel cyan" data-zone="Context"><span class="matrix-id">ASI01</span><span><strong class="matrix-title">Agent Goal Hijack</strong><small>Target responses reach the model as untrusted text</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi02" class="panel blue" data-zone="Execution"><span class="matrix-id">ASI02</span><span><strong class="matrix-title">Tool Misuse and Exploitation</strong><small>Schemas, scope, and a shared budget constrain tools</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi03" class="panel blue" data-zone="Execution"><span class="matrix-id">ASI03</span><span><strong class="matrix-title">Identity and Privilege Abuse</strong><small>Models use secret references within a shared session</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi04" class="panel amber" data-zone="Trust"><span class="matrix-id">ASI04</span><span><strong class="matrix-title">Agentic Supply Chain Vulnerabilities</strong><small>Pinned dependencies reduce drift, and installing modules requires trust</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi05" class="panel amber" data-zone="Trust"><span class="matrix-id">ASI05</span><span><strong class="matrix-title">Unexpected Code Execution (RCE)</strong><small>The graph constrains execution, while Python modules run in-process</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi06" class="panel cyan" data-zone="Context"><span class="matrix-id">ASI06</span><span><strong class="matrix-title">Memory &amp; Context Poisoning</strong><small>Swarmy validates memory writes and projects retrieved text</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi07" class="panel violet" data-zone="Coordination"><span class="matrix-id">ASI07</span><span><strong class="matrix-title">Insecure Inter-Agent Communication</strong><small>Delegation and events stay within one process</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi08" class="panel blue" data-zone="Execution"><span class="matrix-id">ASI08</span><span><strong class="matrix-title">Cascading Failures</strong><small>A shared limiter caps load across parallel delegations</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi09" class="panel violet" data-zone="Coordination"><span class="matrix-id">ASI09</span><span><strong class="matrix-title">Human-Agent Trust Exploitation</strong><small>Operators see the requested call, its origin, and the approval rule</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi10" class="panel violet" data-zone="Coordination"><span class="matrix-id">ASI10</span><span><strong class="matrix-title">Rogue Agents</strong><small>Operators can observe and interrupt actions within enforced limits</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a></div>
+        <div class="asi-actions"><a href="#trust-model">View risks on the data-flow diagram →</a></div>
+      </section>
+
+      <section id="trust-model" class="slide trust-slide" aria-labelledby="trust-model-title" data-crumb="Threat model">
+  <header class="slide-header">
+    <p class="kicker">OWASP ASI 2026 / threat model</p>
+    <h2 id="trust-model-title" tabindex="-1">Risks at Swarmy's trust boundaries</h2>
+    <p class="deck-lede">Arrows show the direction of data flow. Labels on dashed boundaries identify the relevant ASI risks for each crossing.</p>
+  </header>
+  <div data-switch>
+  <figure class="panel trust-figure">
+    <div class="trust-scroll" tabindex="0" role="region" aria-label="Horizontally scrollable data-flow diagram">
+      <svg class="trust-map" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 612" role="img" aria-labelledby="trust-diagram-title trust-diagram-desc">
+        <title id="trust-diagram-title">Swarmy data flows and trust boundaries</title>
+        <desc id="trust-diagram-desc">The operator, supplied modules, model providers, HTTP target, and session folder are outside the process boundary. Two logical boundaries within the process mark delegation and the transition from agent intent to controlled execution. The nine crossings are described below the diagram.</desc>
+        <defs>
+          <marker id="trust-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1L8 5L1 9" fill="none" stroke="#90a5bb" stroke-width="1.5"/></marker>
+          <pattern id="trust-dots" width="13" height="13" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".65" fill="#435163"/></pattern>
+        </defs>
+
+        <rect class="trust-zone-fill" x="190" y="46" width="760" height="450" rx="14" fill="url(#trust-dots)"/>
+        <rect class="trust-boundary" x="190" y="46" width="760" height="450" rx="14"/>
+        <text class="trust-zone-name" x="212" y="71">LOCAL SWARMY PROCESS</text>
+        <path class="trust-boundary inside" d="M416 195H622 M661 232V315"/>
+        <text class="trust-boundary-name" x="420" y="187">DELEGATION</text>
+        <text class="trust-boundary-name" x="673" y="331">TOOL CALL CONTROLS</text>
+
+        <g class="trust-arrows" aria-hidden="true">
+          <path class="both" d="M146 126H230"/>
+          <path class="both" d="M378 126H423"/>
+          <path class="both" d="M619 126H703"/>
+          <path class="both" d="M895 126H994"/>
+          <path d="M146 272H230"/>
+          <path d="M378 272H423"/>
+          <path class="both" d="M522 158V240"/>
+          <path class="both" d="M619 272H703"/>
+          <path class="both" d="M800 240V158"/>
+          <path class="both" d="M800 300V375"/>
+          <path class="both" d="M705 290H676V407H621"/>
+          <path d="M425 409H380"/>
+          <path d="M895 393H994"/>
+          <path d="M995 425H897"/>
+          <path class="both" d="M522 440V535"/>
+          <path d="M800 438V535"/>
+        </g>
+
+        <g class="trust-node outside human">
+          <rect x="20" y="96" width="126" height="60" rx="8"/><text x="83" y="122">Operator</text><text class="trust-node-sub" x="83" y="140">local input</text>
+        </g>
+        <g class="trust-node">
+          <rect x="232" y="96" width="146" height="60" rx="8"/><text x="305" y="122">CLI / Textual</text><text class="trust-node-sub" x="305" y="140">tasks and decisions</text>
+        </g>
+        <g class="trust-node">
+          <rect x="425" y="96" width="194" height="60" rx="8"/><text x="522" y="122">Orchestrator</text><text class="trust-node-sub" x="522" y="140">Engine / runtime</text>
+        </g>
+        <g class="trust-node">
+          <rect x="705" y="96" width="190" height="60" rx="8"/><text x="800" y="122">Model context</text><text class="trust-node-sub" x="800" y="140">agents and judge</text>
+        </g>
+        <g class="trust-node outside vendor">
+          <rect x="995" y="96" width="126" height="60" rx="8"/><text x="1058" y="122">LLM provider</text><text class="trust-node-sub" x="1058" y="140">external service</text>
+        </g>
+
+        <g class="trust-node outside vendor">
+          <rect x="20" y="242" width="126" height="58" rx="8"/><text x="83" y="267">Modules</text><text class="trust-node-sub" x="83" y="285">Python and skills</text>
+        </g>
+        <g class="trust-node">
+          <rect x="232" y="242" width="146" height="58" rx="8"/><text x="305" y="267">ModuleLoader</text><text class="trust-node-sub" x="305" y="285">import and assembly</text>
+        </g>
+        <g class="trust-node">
+          <rect x="425" y="242" width="194" height="58" rx="8"/><text x="522" y="267">Subagents</text><text class="trust-node-sub" x="522" y="285">task() / ToolMessage</text>
+        </g>
+        <g class="trust-node">
+          <rect x="705" y="242" width="190" height="58" rx="8"/><text x="800" y="267">Graph middleware</text><text class="trust-node-sub" x="800" y="285">Guardrails · HITL · projection</text>
+        </g>
+
+        <g class="trust-node">
+          <rect x="232" y="376" width="146" height="62" rx="8"/><text x="305" y="403">EventBus</text><text class="trust-node-sub" x="305" y="421">events to TUI / runtime</text>
+        </g>
+        <g class="trust-node">
+          <rect x="425" y="376" width="194" height="62" rx="8"/><text x="522" y="403">Memory and journal</text><text class="trust-node-sub" x="522" y="421">MemoryStore · checkpointer</text>
+        </g>
+        <g class="trust-node">
+          <rect x="705" y="376" width="190" height="62" rx="8"/><text x="800" y="403">SwarmyHttpClient</text><text class="trust-node-sub" x="800" y="421">scope · DNS · limiter</text>
+        </g>
+        <g class="trust-node outside target">
+          <rect x="995" y="376" width="126" height="62" rx="8"/><text x="1058" y="403">HTTP target</text><text class="trust-node-sub" x="1058" y="421">untrusted</text>
+        </g>
+
+        <g class="trust-node storage">
+          <rect x="365" y="537" width="590" height="58" rx="8"/>
+          <text class="trust-node-sub" x="440" y="575">Session folder</text>
+          <text x="550" y="575">memory.sqlite</text>
+          <text x="800" y="575">evidence/</text>
+        </g>
+
+        <g class="trust-mark" data-diagram-select="trust-T1"><path d="M190 126L190 82"/><circle cx="190" cy="126" r="4.3"/><rect x="112.12" y="70.5" width="155.76" height="23" rx="5"/><text x="190" y="85.8">T1 / ASI 03 · 09 · 10</text></g>
+<g class="trust-mark" data-diagram-select="trust-T2"><path d="M190 272L190 226"/><circle cx="190" cy="272" r="4.3"/><rect x="112.12" y="214.5" width="155.76" height="23" rx="5"/><text x="190" y="229.8">T2 / ASI 01 · 04 · 05</text></g>
+<g class="trust-mark" data-diagram-select="trust-T3"><path d="M522 195L626 195"/><circle cx="522" cy="195" r="4.3"/><rect x="531.72" y="183.5" width="188.56" height="23" rx="5"/><text x="626" y="198.8">T3 / ASI 01 · 06 · 07 · 08</text></g>
+<g class="trust-mark" data-diagram-select="trust-T4"><path d="M661 272L661 227"/><circle cx="661" cy="272" r="4.3"/><rect x="566.72" y="215.5" width="188.56" height="23" rx="5"/><text x="661" y="230.8">T4 / ASI 01 · 02 · 03 · 10</text></g>
+<g class="trust-mark" data-diagram-select="trust-T5"><path d="M950 126L950 82"/><circle cx="950" cy="126" r="4.3"/><rect x="872.12" y="70.5" width="155.76" height="23" rx="5"/><text x="950" y="85.8">T5 / ASI 03 · 04 · 08</text></g>
+<g class="trust-mark" data-diagram-select="trust-T6"><path d="M950 393L950 359"/><circle cx="950" cy="393" r="4.3"/><rect x="855.72" y="347.5" width="188.56" height="23" rx="5"/><text x="950" y="362.8">T6 / ASI 02 · 03 · 08 · 10</text></g>
+<g class="trust-mark" data-diagram-select="trust-T7"><path d="M950 425L950 456"/><circle cx="950" cy="425" r="4.3"/><rect x="872.12" y="444.5" width="155.76" height="23" rx="5"/><text x="950" y="459.8">T7 / ASI 01 · 06 · 08</text></g>
+<g class="trust-mark" data-diagram-select="trust-T8"><path d="M522 496L522 496"/><circle cx="522" cy="496" r="4.3"/><rect x="427.72" y="484.5" width="188.56" height="23" rx="5"/><text x="522" y="499.8">T8 / ASI 06 · 07 · 08 · 09</text></g>
+<g class="trust-mark" data-diagram-select="trust-T9"><path d="M800 496L800 496"/><circle cx="800" cy="496" r="4.3"/><rect x="738.52" y="484.5" width="122.96" height="23" rx="5"/><text x="800" y="499.8">T9 / ASI 03 · 06</text></g>
+      </svg>
+    </div>
+    <figcaption class="trust-caption"><span><i class="trust-key boundary-key"></i>Trust boundary</span><span><i class="trust-key flow-key">→</i>Data or control signal</span><span><i class="trust-key badge-key">T</i>Crossing and ASI IDs</span></figcaption>
+  </figure>
+  <div class="trust-reader">
+    <div class="selector trust-picker" role="group" aria-label="Trust boundary crossings">
+      <button type="button" data-select="trust-T1" aria-controls="trust-T1" aria-pressed="true"><code>T1</code> Operator</button>
+<button type="button" data-select="trust-T2" aria-controls="trust-T2" aria-pressed="false"><code>T2</code> Modules</button>
+<button type="button" data-select="trust-T3" aria-controls="trust-T3" aria-pressed="false"><code>T3</code> Delegation</button>
+<button type="button" data-select="trust-T4" aria-controls="trust-T4" aria-pressed="false"><code>T4</code> Execution</button>
+<button type="button" data-select="trust-T5" aria-controls="trust-T5" aria-pressed="false"><code>T5</code> LLM</button>
+<button type="button" data-select="trust-T6" aria-controls="trust-T6" aria-pressed="false"><code>T6</code> HTTP request</button>
+<button type="button" data-select="trust-T7" aria-controls="trust-T7" aria-pressed="false"><code>T7</code> HTTP response</button>
+<button type="button" data-select="trust-T8" aria-controls="trust-T8" aria-pressed="false"><code>T8</code> SQLite</button>
+<button type="button" data-select="trust-T9" aria-controls="trust-T9" aria-pressed="false"><code>T9</code> Evidence</button>
+    </div>
+    <div class="panel trust-notes" aria-live="polite">
+      <div id="trust-T1" data-choice><h3>Operator ↔ CLI and console</h3><p>The task, session settings, and operator decisions enter the graph. The console presents approval requests, audit records, and results.</p><p>The console identifies the source of a decision separately from agent text. It shows the tool, masked arguments, and the rule, then records the decision in the journal.</p><p class="trust-risk-links"><a href="#asi03">ASI03</a> · <a href="#asi09">ASI09</a> · <a href="#asi10">ASI10</a></p></div>
+<div id="trust-T2" data-choice><h3>Supplied modules → ModuleLoader</h3><p>Python code, manifests, and prompts come from the filesystem. Once installed, they contribute to graph assembly and model context.</p><p>The loader validates the extension contract and imports Python in-process. Models access skills through read-only routes.</p><p class="trust-risk-links"><a href="#asi01">ASI01</a> · <a href="#asi04">ASI04</a> · <a href="#asi05">ASI05</a></p></div>
+<div id="trust-T3" data-choice><h3>Orchestrator ↔ subagents through task()</h3><p>Tasks, results, and correlation metadata pass between graph contexts. A delegation result can carry untrusted text and influence later decisions.</p><p>The platform correlates events with their delegation and projects result text. The line separates contexts within one process.</p><p class="trust-risk-links"><a href="#asi01">ASI01</a> · <a href="#asi06">ASI06</a> · <a href="#asi07">ASI07</a> · <a href="#asi08">ASI08</a></p></div>
+<div id="trust-T4" data-choice><h3>Agent ↔ middleware and tools</h3><p>A tool name and its arguments cross from model context into the execution path. Returned text can influence the model’s next action.</p><p>Deterministic rules and configured approvals govern the call. On supported paths, the tool result passes through the context projector.</p><p class="trust-risk-links"><a href="#asi01">ASI01</a> · <a href="#asi02">ASI02</a> · <a href="#asi03">ASI03</a> · <a href="#asi10">ASI10</a></p></div>
+<div id="trust-T5" data-choice><h3>Agents and judge ↔ model providers</h3><p>Agent context and separate judge requests go to an external service. Responses affect graph actions and risk assessments.</p><p>Known-secret masking and budgets reduce what is sent. A judge model call failure in the request handler triggers escalation.</p><p class="trust-risk-links"><a href="#asi03">ASI03</a> · <a href="#asi04">ASI04</a> · <a href="#asi08">ASI08</a></p></div>
+<div id="trust-T6" data-choice><h3>SwarmyHttpClient → HTTP target</h3><p>The request crosses the network boundary and may include credentials substituted inside the tool.</p><p>Scope checks, client rules, and the shared limiter apply before the hop. Detecting a secret in a request logs a warning.</p><p class="trust-risk-links"><a href="#asi02">ASI02</a> · <a href="#asi03">ASI03</a> · <a href="#asi08">ASI08</a> · <a href="#asi10">ASI10</a></p></div>
+<div id="trust-T7" data-choice><h3>HTTP target → SwarmyHttpClient</h3><p>Headers, the body, and redirects come from an untrusted target. Text can reach the model context and persistent records.</p><p>The client caps reads and checks each redirect. The projector prepares text results before they reach the agent.</p><p class="trust-risk-links"><a href="#asi01">ASI01</a> · <a href="#asi06">ASI06</a> · <a href="#asi08">ASI08</a></p></div>
+<div id="trust-T8" data-choice><h3>Memory, journal, and checkpointer ↔ memory.sqlite</h3><p>The session persists facts, events, and graph state. On resume, some records regain a role in runtime control.</p><p>Typed records, journal-before-publish, and checkpoints support recovery and auditing. Domain facts and judge state share a table.</p><p class="trust-risk-links"><a href="#asi06">ASI06</a> · <a href="#asi07">ASI07</a> · <a href="#asi08">ASI08</a> · <a href="#asi09">ASI09</a></p></div>
+<div id="trust-T9" data-choice><h3>HTTP client → evidence/</h3><p>When capture is enabled, the client stores raw headers and bodies within configured limits. The files may contain secrets and untrusted text.</p><p>The projector protects the model input path separately. The confidentiality of evidence files depends on protection of the session folder.</p><p class="trust-risk-links"><a href="#asi03">ASI03</a> · <a href="#asi06">ASI06</a></p></div>
+    </div>
+  </div>
+  </div>
+  <details class="refs"><summary>References and diagram scope</summary><ul>
+    <li><code>src/swarmy/core/session.py:634–794</code> — process boundaries, component assembly, and storage</li>
+    <li><code>src/swarmy/core/runtime.py:467–586</code> and <code>src/swarmy/events/emit.py:75–113</code> — task(), correlation, and event publishing</li>
+    <li><code>src/swarmy/guardrails/pipeline.py:588–611</code> and <code>src/swarmy/tools/projector.py:506–574</code> — transitions between context and execution</li>
+    <li><code>src/swarmy/tools/http/client.py:685–869</code> and <code>src/swarmy/modules/loader.py:1055–1084</code> — external target and module boundaries</li>
+    <li>ASI labels apply to the flows shown here. The delegation and execution boundaries are logical, with components running in the same process. <a href="https://genai.owasp.org/top-10-for-agentic-applications-2026/">OWASP ASI 2026 catalog</a></li>
+  </ul></details>
+</section>
+
+
+      <section id="asi01" class="slide asi cyan" aria-labelledby="asi01-title" data-crumb="ASI01 / Goal hijacking">
+  <header class="slide-header">
+    <p class="kicker">ASI01 / Context</p>
+    <h2 id="asi01-title" tabindex="-1">Target responses reach the model as untrusted text</h2>
+    <p class="asi-name" lang="en">Agent Goal Hijack</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>How the risk arises</h3>
+      <p>A page, API response, or delegation result can carry instructions that divert an agent’s plan or redirect the entire session.</p>
+      <ol class="track" aria-label="Related components"><li>Target response</li><li>ContextProjector</li><li>Model context</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>What reduces the risk</h3>
+      <ul><li><strong>Marking and normalization</strong>The projector masks secrets, caps the size, neutralizes matching delimiters in the input, and wraps the data in platform-defined boundaries.</li><li><strong>Separate paths for data and operator input</strong>System prompts tell the model to treat marked text as data. Operator messages and nudges are projected separately and keep their role.</li><li><strong>Limits on the consequences</strong>Enforced controls still apply to tool calls. Network rules remain in force even if the model changes its plan.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Residual risk</b><p>Markers and prompts reduce the risk. The model still interprets the text, and the reviewed code supplies no confirmed semantic check for every change in goal.</p></div>
+  <div class="asi-actions"><a href="#context">Related diagram →</a><a href="#matrix">ASI map ↗</a></div>
+  <details class="refs"><summary>Repository and OWASP references</summary><ul>
+<li><code>src/swarmy/tools/projector.py:353–393</code> — Projection order</li>
+<li><code>src/swarmy/tools/projector.py:506–574</code> — Projection of text results</li>
+<li><code>src/swarmy/core/prompts.py:54–65</code> — Orchestrator instructions</li>
+<li><code>src/swarmy/core/runtime.py:804–875</code> — Operator and event input paths</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi01-agent-goal-hijack/">OWASP description of ASI01</a></li>
+  </ul></details>
+</section>
+<section id="asi02" class="slide asi blue" aria-labelledby="asi02-title" data-crumb="ASI02 / Tool misuse">
+  <header class="slide-header">
+    <p class="kicker">ASI02 / Execution</p>
+    <h2 id="asi02-title" tabindex="-1">Schemas, scope, and a shared budget constrain tools</h2>
+    <p class="asi-name" lang="en">Tool Misuse and Exploitation</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>How the risk arises</h3>
+      <p>A legitimate tool can perform an unwanted action inside the allowed scope or create excessive load when called repeatedly.</p>
+      <ol class="track" aria-label="Related components"><li>Tool call</li><li>Guardrails / HITL</li><li>HTTP client</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>What reduces the risk</h3>
+      <ul><li><strong>Types and risk classes</strong>Tools have argument schemas. The loader classifies an unclassified user tool as destructive. A module can add approval requirements to the profile.</li><li><strong>Deterministic denials</strong>Platform invariants, enabled engine rules, and the calling module’s rules are checked before the tool body runs. The HTTP client rechecks the network perimeter at each hop.</li><li><strong>One quota for the swarm</strong>The shared ResourceLimiter accounts for every delegation. Allowed calls remain subject to hop, rate, concurrency, and read limits.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Residual risk</b><p>Under normal, ordinary HTTP POST, PUT, and DELETE calls are classified as network-write and do not require approval by class alone. Within scope, the rules can evaluate only the conditions they define.</p></div>
+  <div class="asi-actions"><a href="#perimeter">Related diagram →</a><a href="#matrix">ASI map ↗</a></div>
+  <details class="refs"><summary>Repository and OWASP references</summary><ul>
+<li><code>src/swarmy/guardrails/pipeline.py:419–505</code> — Check order</li>
+<li><code>src/swarmy/modules/loader.py:1289–1358</code> — Default risk class and additive approval gates</li>
+<li><code>src/swarmy/tools/http/tools.py:36–43</code> — HTTP tool risk classes</li>
+<li><code>src/swarmy/core/hitl.py:78–102</code> — Profiles and mode floor</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi02-tool-misuse-and-exploitation/">OWASP description of ASI02</a></li>
+  </ul></details>
+</section>
+<section id="asi03" class="slide asi blue" aria-labelledby="asi03-title" data-crumb="ASI03 / Identity and privileges">
+  <header class="slide-header">
+    <p class="kicker">ASI03 / Execution</p>
+    <h2 id="asi03-title" tabindex="-1">Models use secret references within a shared session</h2>
+    <p class="asi-name" lang="en">Identity and Privilege Abuse</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>How the risk arises</h3>
+      <p>A delegated agent can exercise the operator’s privileges more broadly than intended or assume the authority of another participant.</p>
+      <ol class="track" aria-label="Related components"><li>Secret reference</li><li>Substitution inside the HTTP tool</li><li>Allowed target</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>What reduces the risk</h3>
+      <ul><li><strong>Secret resolution inside the tool</strong>The model passes &lt;masked:name&gt;. The graph checks the call with the reference in place. The HTTP wrapper substitutes the value before the client processes the request.</li><li><strong>Target restrictions</strong>Delegations share the client and ScopeRegistry. The platform assigns structured-event provenance and tracks delegation correlation.</li><li><strong>Local secret handling</strong>The session.yaml snapshot stores references. Swarmy sets secrets.yaml permissions to 0600 on POSIX.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Residual risk</b><p>The agents share the session identity and available references. Swarmy relies on the operator to have permission to test the target and provides no separate agent credentials. Finding a secret in an HTTP request triggers a warning. Raw evidence can contain its value.</p></div>
+  <div class="asi-actions"><a href="#perimeter">Related diagram →</a><a href="#matrix">ASI map ↗</a></div>
+  <details class="refs"><summary>Repository and OWASP references</summary><ul>
+<li><code>src/swarmy/core/config.py:167–177</code> — POSIX file permissions</li>
+<li><code>src/swarmy/core/session.py:1187–1224</code> — Substitution and event provenance</li>
+<li><code>src/swarmy/tools/http/client.py:659–671</code> — Outbound secret warning</li>
+<li><code>src/swarmy/tools/http/client.py:834–849</code> — Raw traffic capture</li>
+<li><code>SECURITY.md:124–135</code> — External authorization boundary</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi03-identity-and-privilege-abuse/">OWASP description of ASI03</a></li>
+  </ul></details>
+</section>
+<section id="asi04" class="slide asi amber" aria-labelledby="asi04-title" data-crumb="ASI04 / Supply chain">
+  <header class="slide-header">
+    <p class="kicker">ASI04 / Trust</p>
+    <h2 id="asi04-title" tabindex="-1">Pinned dependencies reduce drift, and installing modules requires trust</h2>
+    <p class="asi-name" lang="en">Agentic Supply Chain Vulnerabilities</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>How the risk arises</h3>
+      <p>A compromised dependency, module, skill, or description can change code or instructions the session trusts.</p>
+      <ol class="track" aria-label="Related components"><li>Dependencies and modules</li><li>Lockfile and loader contract</li><li>Graph assembly</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>What reduces the risk</h3>
+      <ul><li><strong>Reproducible dependencies</strong>uv.lock fixes versions and hashes. CI checks the lockfile. The reviewed snapshot pins deepagents 0.7.41.</li><li><strong>Module contract checks</strong>The loader checks manifests, signatures, descriptions, names, events, and approval rules. An invalid module set stops session startup.</li><li><strong>Limited integration paths</strong>Agents access skills through read-only routes. The v0.1 configuration includes mcp_servers, and graph assembly leaves it unused.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Residual risk</b><p>Contract checks cover module structure. The operator still has to trust the module’s origin, code, and descriptions. The reviewed GitHub Actions workflow pins actions by tag.</p></div>
+  <div class="asi-actions"><a href="#architecture">Related diagram →</a><a href="#matrix">ASI map ↗</a></div>
+  <details class="refs"><summary>Repository and OWASP references</summary><ul>
+<li><code>uv.lock:786–797</code> — deepagents version and hashes</li>
+<li><code>.github/workflows/ci.yml:44–56</code> — Actions and lockfile checks</li>
+<li><code>src/swarmy/modules/loader.py:789–862</code> — Assembly and load-time errors</li>
+<li><code>src/swarmy/core/config.py:387–405</code> — MCP configuration field</li>
+<li><code>src/swarmy/core/engine.py:382–392</code> — Actual graph assembly arguments</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi04-agentic-supply-chain-vulnerabilities/">OWASP description of ASI04</a></li>
+  </ul></details>
+</section>
+<section id="asi05" class="slide asi amber" aria-labelledby="asi05-title" data-crumb="ASI05 / Code execution">
+  <header class="slide-header">
+    <p class="kicker">ASI05 / Trust</p>
+    <h2 id="asi05-title" tabindex="-1">The graph constrains execution, while Python modules run in-process</h2>
+    <p class="asi-name" lang="en">Unexpected Code Execution (RCE)</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>How the risk arises</h3>
+      <p>A path from text or an external extension to code execution can expose files, network access, and operator data.</p>
+      <ol class="track" aria-label="Related components"><li>Installed Python module</li><li>Import into the Swarmy process</li><li>Contract validation</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>What reduces the risk</h3>
+      <ul><li><strong>Constrained graph backend</strong>The graph uses StateBackend or a CompositeBackend built on top of it. Skills are mounted read-only. The graph has no shell-capable backend.</li><li><strong>Static checks</strong>The loader checks for disallowed network and process imports and calls. It inspects the AST of Python skill scripts without importing them.</li><li><strong>Extension contract</strong>The loader adds a module to the graph after validation. It imports the Python tool files in the session process.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Residual risk</b><p>Modules run without an OS-level sandbox. The loader imports tool files before scanning their AST, so the scan cannot contain import-time side effects.</p></div>
+  <div class="asi-actions"><a href="#architecture">Related diagram →</a><a href="#matrix">ASI map ↗</a></div>
+  <details class="refs"><summary>Repository and OWASP references</summary><ul>
+<li><code>src/swarmy/core/skills.py:272–308</code> — Skill mutation is denied</li>
+<li><code>src/swarmy/core/skills.py:333–363</code> — Backend configuration</li>
+<li><code>src/swarmy/modules/loader.py:589–624</code> — Skill script checks</li>
+<li><code>src/swarmy/modules/loader.py:1055–1084</code> — Import and scan order</li>
+<li><code>src/swarmy/modules/loader.py:358–378</code> — Execution at import time</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi05-unexpected-code-execution-rce/">OWASP description of ASI05</a></li>
+  </ul></details>
+</section>
+<section id="asi06" class="slide asi cyan" aria-labelledby="asi06-title" data-crumb="ASI06 / Memory poisoning">
+  <header class="slide-header">
+    <p class="kicker">ASI06 / Context</p>
+    <h2 id="asi06-title" tabindex="-1">Swarmy validates memory writes and projects retrieved text</h2>
+    <p class="asi-name" lang="en">Memory &amp; Context Poisoning</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>How the risk arises</h3>
+      <p>A false fact or malicious instruction can survive a restart and influence later actions through search results or restored state.</p>
+      <ol class="track" aria-label="Related components"><li>MemoryStore / FTS5</li><li>Projection of retrieved text</li><li>New model context</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>What reduces the risk</h3>
+      <ul><li><strong>Session-scoped memory</strong>Domain records, FTS5, the journal, and checkpoints live in the session folder’s SQLite database. Platform tools use Pydantic schemas and the MemoryStore API.</li><li><strong>Marking on retrieval</strong>Results from memory_get and search pass through ProjectorMiddleware. An enabled judge can review tool results asynchronously.</li><li><strong>Events and records have different provenance</strong>Events carry source and correlation metadata. Fact and note attribution is weaker because the caller supplies the source and author fields.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Residual risk</b><p>Schema validation checks form. A claim’s accuracy remains unverified. On resume, the judge restores security state from the shared facts table, which agents can write to through platform tools.</p></div>
+  <div class="asi-actions"><a href="#context">Related diagram →</a><a href="#matrix">ASI map ↗</a></div>
+  <details class="refs"><summary>Repository and OWASP references</summary><ul>
+<li><code>src/swarmy/core/session.py:643–661</code> — Session memory, search, and projector</li>
+<li><code>src/swarmy/tools/platform.py:415–462</code> — Fact and note provenance fields</li>
+<li><code>src/swarmy/tools/projector.py:506–574</code> — Result projection</li>
+<li><code>src/swarmy/core/session.py:1029–1107</code> — Security state recovery</li>
+<li><code>src/swarmy/memory/store.py:354–363</code> — Fact and note writes</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi06-memory-context-poisoning/">OWASP description of ASI06</a></li>
+  </ul></details>
+</section>
+<section id="asi07" class="slide asi violet" aria-labelledby="asi07-title" data-crumb="ASI07 / Inter-agent communication">
+  <header class="slide-header">
+    <p class="kicker">ASI07 / Coordination</p>
+    <h2 id="asi07-title" tabindex="-1">Delegation and events stay within one process</h2>
+    <p class="asi-name" lang="en">Insecure Inter-Agent Communication</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>How the risk arises</h3>
+      <p>An untrustworthy inter-agent message can misrepresent its sender, change a result, or misroute work.</p>
+      <ol class="track" aria-label="Related components"><li>task() delegation</li><li>Event type and correlation</li><li>Journal → EventBus</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>What reduces the risk</h3>
+      <ul><li><strong>Local graph protocol</strong>The orchestrator delegates through deepagents task(). CorrelationMiddleware links a delegation’s call, result, and events.</li><li><strong>Platform-assigned provenance</strong>Module emit_event calls are restricted to declared event types, and the payload is validated against the registry. The platform assigns the source and binds correlation when wiring the tool.</li><li><strong>Journal before publication</strong>The event is committed before it is sent to the bus. The TUI and runtime subscribe to the correlated stream.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Residual risk</b><p>In v0.1, inter-agent communication is in-process. Source metadata applies to the standard interface within the trusted process. The accuracy of the result text remains unverified.</p></div>
+  <div class="asi-actions"><a href="#coordination">Related diagram →</a><a href="#matrix">ASI map ↗</a></div>
+  <details class="refs"><summary>Repository and OWASP references</summary><ul>
+<li><code>src/swarmy/core/runtime.py:467–586</code> — Delegation correlation</li>
+<li><code>src/swarmy/core/session.py:1216–1224</code> — Module identity and event types</li>
+<li><code>src/swarmy/events/emit.py:75–113</code> — Validation and delivery order</li>
+<li><code>src/swarmy/events/journal.py:102–141</code> — Journal commit</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi07-insecure-inter-agent-communication/">OWASP description of ASI07</a></li>
+  </ul></details>
+</section>
+<section id="asi08" class="slide asi blue" aria-labelledby="asi08-title" data-crumb="ASI08 / Cascading failures">
+  <header class="slide-header">
+    <p class="kicker">ASI08 / Execution</p>
+    <h2 id="asi08-title" tabindex="-1">A shared limiter caps load across parallel delegations</h2>
+    <p class="asi-name" lang="en">Cascading Failures</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>How the risk arises</h3>
+      <p>One failure, delay, or bad decision can trigger repeated actions across multiple agents and amplify the impact.</p>
+      <ol class="track" aria-label="Related components"><li>Parallel delegations</li><li>Shared ResourceLimiter</li><li>Denial and feedback</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>What reduces the risk</h3>
+      <ul><li><strong>Concurrency and quota controls</strong>One semaphore and one budget counter constrain all delegations. Rate limits apply per host, and connect and read timeouts bound waits.</li><li><strong>Denials are visible</strong>The client and orchestrator publish GuardrailBlocked events with the rule and reason. A model call error in a configured judge escalates. Deterministic denials still stand.</li><li><strong>Serialized graph updates</strong>The runtime serializes calls to the same orchestrator thread. Checkpoints and the journal support resuming after interruption.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Residual risk</b><p>The HTTP budget constrains network activity within the current run. The review did not confirm a shared quota for model calls or an automatic stop for cascading errors. An unparseable text verdict from the judge normally becomes a flag.</p></div>
+  <div class="asi-actions"><a href="#perimeter">Related diagram →</a><a href="#matrix">ASI map ↗</a></div>
+  <details class="refs"><summary>Repository and OWASP references</summary><ul>
+<li><code>src/swarmy/tools/limits.py:117–202</code> — Shared limiter state</li>
+<li><code>src/swarmy/tools/http/client.py:772–801</code> — Limits and error handling</li>
+<li><code>src/swarmy/guardrails/judge.py:425–466</code> — Timeouts and invalid responses</li>
+<li><code>src/swarmy/core/runtime.py:1000–1010</code> — Serializing graph calls</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi08-cascading-failures/">OWASP description of ASI08</a></li>
+  </ul></details>
+</section>
+<section id="asi09" class="slide asi violet" aria-labelledby="asi09-title" data-crumb="ASI09 / Operator trust">
+  <header class="slide-header">
+    <p class="kicker">ASI09 / Coordination</p>
+    <h2 id="asi09-title" tabindex="-1">Operators see the requested call, its origin, and the approval rule</h2>
+    <p class="asi-name" lang="en">Human-Agent Trust Exploitation</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>How the risk arises</h3>
+      <p>Persuasive agent text and a queue of similar requests can lead to reflexive or mistaken approval.</p>
+      <ol class="track" aria-label="Related components"><li>interrupt_on</li><li>TUI card and queue</li><li>OperatorDecision</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>What reduces the risk</h3>
+      <ul><li><strong>The approval card shows intent</strong>The TUI shows the tool name, masked arguments, request origin, and the rule or profile that triggered the request.</li><li><strong>Decisions persist</strong>The operator chooses approve, edit, or reject. The decision is journaled before resuming, and pending interrupts are stored in SQLite.</li><li><strong>Approved calls still face guardrails</strong>An approved or edited call goes through guardrails again on resume. Judge escalations are identified by their own origin.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Residual risk</b><p>The card shows a size-limited argument digest. Some actions fall outside the selected approval profile. Approval fatigue and trust in results remain human factors.</p></div>
+  <div class="asi-actions"><a href="#hitl">Related diagram →</a><a href="#matrix">ASI map ↗</a></div>
+  <details class="refs"><summary>Repository and OWASP references</summary><ul>
+<li><code>src/swarmy/tui/chat/approvals.py:370–409</code> — Approval card contents</li>
+<li><code>src/swarmy/tui/panels/approvals.py:134–148</code> — Queue columns</li>
+<li><code>src/swarmy/core/hitl.py:706–804</code> — Decision and resume</li>
+<li><code>src/swarmy/core/session.py:684–706</code> — Digest projection and recovery</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi09-human-agent-trust-exploitation/">OWASP description of ASI09</a></li>
+  </ul></details>
+</section>
+<section id="asi10" class="slide asi violet" aria-labelledby="asi10-title" data-crumb="ASI10 / Rogue agents">
+  <header class="slide-header">
+    <p class="kicker">ASI10 / Coordination</p>
+    <h2 id="asi10-title" tabindex="-1">Operators can observe and interrupt actions within enforced limits</h2>
+    <p class="asi-name" lang="en">Rogue Agents</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>How the risk arises</h3>
+      <p>An agent can drift from its assigned role even when each individual action passes the standard checks.</p>
+      <ol class="track" aria-label="Related components"><li>Agent and delegations</li><li>Limits and journal</li><li>Operator control</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>What reduces the risk</h3>
+      <ul><li><strong>The session sets autonomy mode</strong>interactive adds approval points to the orchestrator graph. mission retains the profile. The Session API supports audited mode changes and scope expansion.</li><li><strong>Activity is observable</strong>The journal links delegations, blocks, and decisions. The console displays agent activity and contexts. The operator can nudge a running delegation.</li><li><strong>Stopping and resuming</strong>Exiting the TUI cancels and waits for worker tasks before closing the session. Saved graph state lets an operator resume from a checkpoint.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Residual risk</b><p>The reviewed paths did not confirm automatic detection of sustained role drift or a per-agent kill switch. Pre-call denials in subagent middleware return to the graph, and the subagent pipeline has no dedicated denial journal sink.</p></div>
+  <div class="asi-actions"><a href="#hitl">Related diagram →</a><a href="#matrix">ASI map ↗</a></div>
+  <details class="refs"><summary>Repository and OWASP references</summary><ul>
+<li><code>src/swarmy/core/session.py:458–553</code> — Mode and scope changes</li>
+<li><code>src/swarmy/core/session.py:557–630</code> — Operator nudge</li>
+<li><code>src/swarmy/tui/app.py:1319–1346</code> — Stopping workers</li>
+<li><code>src/swarmy/core/engine.py:382–392</code> — Graph checkpointer</li>
+<li><code>src/swarmy/modules/loader.py:1404–1429</code> — Subagent pipeline assembly</li>
+<li><code>src/swarmy/guardrails/pipeline.py:492–505</code> — Logging depends on the sink</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi10-rogue-agents/">OWASP description of ASI10</a></li>
+  </ul></details>
+</section>
+
+      <section id="conclusion" class="slide" aria-labelledby="conclusion-title" data-crumb="Findings and sources">
+        <header class="slide-header">
+          <p class="kicker">Findings</p>
+          <h2 id="conclusion-title" tabindex="-1">Protection is strongest on the standard tool path</h2>
+          <p class="deck-lede">Swarmy mitigates all ten threats to some degree. Coverage depends on where the platform controls an action, a data flow, or a decision.</p>
+        </header>
+        <div class="closing">
+          <div class="panel blue"><h3>Enforced controls</h3><p>Scope checks, deterministic rules, and the shared HTTP limiter can stop tool calls. HITL requires approval for selected classes and decision points. <a href="#asi02">ASI02</a> · <a href="#asi08">ASI08</a> · <a href="#asi10">ASI10</a></p></div>
+          <div class="panel cyan"><h3>Context and provenance</h3><p>The projector and metadata help identify where content came from. Its accuracy and the isolation of security state from domain memory remain concerns. <a href="#asi01">ASI01</a> · <a href="#asi06">ASI06</a> · <a href="#asi07">ASI07</a> · <a href="#asi09">ASI09</a></p></div>
+          <div class="panel amber"><h3>Trust in the environment</h3><p>The session separates secret references from their use, validates the extension contract, and pins dependencies. Python modules still run with the process's privileges. <a href="#asi03">ASI03</a> · <a href="#asi04">ASI04</a> · <a href="#asi05">ASI05</a></p></div>
+        </div>
+        <p class="method">This review covers Swarmy v0.1.0's own safeguards. The mapping is based on source code, standard CLI and TUI paths, and design documents. A selection of 120 unit tests passed for the projector, limiter, events, journal, and HITL. The snapshot includes local changes on top of <code>e76f5ea</code>. External providers, live targets, and third-party modules were outside the review.</p>
+        <details class="refs"><summary>Sources and references</summary><ul>
+          <li><a href="https://genai.owasp.org/top-10-for-agentic-applications-2026/">OWASP Top 10 for Agentic Applications 2026</a> — official list and definitions</li>
+          <li><code>SECURITY.md</code> — threat model, accepted risks, and ASI policy</li>
+          <li><code>docs/development/architecture.md</code> — layers, execution paths, and architectural decisions</li>
+          <li><code>docs/development/spec.md</code> — security goals and decisions</li>
+          <li>Source locations are listed on the slides. Line numbers refer to the local working copy reviewed.</li>
+        </ul></details>
+      </section>
+    </main>
+    <footer class="foot" aria-label="Presentation controls">
+      <button id="prev" type="button" aria-label="Previous slide">← Back</button>
+      <div class="foot-middle">
+        <span class="counter" aria-live="polite">01 / 21</span>
+        <div class="progress" aria-hidden="true"><span></span></div>
+        <span aria-hidden="true"><kbd>←</kbd> <kbd>→</kbd></span>
+      </div>
+      <button id="next" type="button" aria-label="Next slide">Next →</button>
+    </footer>
+  </div>
+</div>
+<script>
+(() => {
+  const stage = document.querySelector('#stage');
+  const slides = Array.from(stage.querySelectorAll('.slide'));
+  const slideIds = slides.map((slide) => slide.id);
+  const links = Array.from(document.querySelectorAll('.nav-link'));
+  const rail = document.querySelector('.rail');
+  const menu = document.querySelector('.menu-toggle');
+  const previous = document.querySelector('#prev');
+  const next = document.querySelector('#next');
+  const counter = document.querySelector('.counter');
+  const progress = document.querySelector('.progress span');
+  const crumb = document.querySelector('.breadcrumb');
+  const skip = document.querySelector('.skip');
+  let active = -1;
+
+  function setMenu(open) {
+    rail.classList.toggle('menu-open', open);
+    menu.setAttribute('aria-expanded', String(open));
+  }
+
+  function show(index, focus = false) {
+    if (index < 0 || index >= slides.length) return;
+    if (index === active && !focus) return;
+    active = index;
+    slides.forEach((slide, position) => { slide.hidden = position !== index; });
+    links.forEach((link) => {
+      if (link.hash === '#' + slideIds[index]) {
+        link.setAttribute('aria-current', 'location');
+        if (link.getClientRects().length) link.scrollIntoView({ block: 'nearest' });
+      } else {
+        link.removeAttribute('aria-current');
+      }
+    });
+    previous.disabled = index === 0;
+    next.disabled = index === slides.length - 1;
+    const label = String(index + 1).padStart(2, '0') + ' / ' + slides.length;
+    counter.textContent = label;
+    crumb.textContent = slides[index].dataset.crumb;
+    progress.style.width = ((index + 1) / slides.length * 100) + '%';
+    stage.scrollTop = 0;
+    if (focus) slides[index].querySelector('h1, h2').focus({ preventScroll: true });
+  }
+
+  function go(index) {
+    if (index < 0 || index >= slides.length) return;
+    const hash = '#' + slideIds[index];
+    if (location.hash !== hash) history.pushState(null, '', hash);
+    setMenu(false);
+    show(index, true);
+  }
+
+  function showHash() {
+    const index = slideIds.indexOf(location.hash.slice(1));
+    if (index !== -1) show(index, active !== -1 && active !== index);
+    if (!location.hash) show(0, active !== -1 && active !== 0);
+  }
+
+  document.addEventListener('click', (event) => {
+    const link = event.target.closest('a[href^="#"]');
+    if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey ||
+        event.ctrlKey || event.shiftKey || event.altKey) return;
+    const index = slideIds.indexOf(link.hash.slice(1));
+    if (index === -1) return;
+    event.preventDefault();
+    go(index);
+  });
+
+  menu.addEventListener('click', () => setMenu(menu.getAttribute('aria-expanded') === 'false'));
+  skip.addEventListener('click', (event) => {
+    event.preventDefault();
+    slides[active].querySelector('h1, h2').focus();
+  });
+  previous.addEventListener('click', () => go(active - 1));
+  next.addEventListener('click', () => go(active + 1));
+  window.addEventListener('hashchange', showHash);
+  window.addEventListener('popstate', showHash);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && rail.classList.contains('menu-open')) {
+      setMenu(false);
+      menu.focus();
+      return;
+    }
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
+        event.shiftKey || event.target.closest('input, textarea, select, [contenteditable], [data-switch], .selector')) return;
+    const byKey = { ArrowLeft: active - 1, ArrowRight: active + 1, Home: 0, End: slides.length - 1 };
+    if (!Object.hasOwn(byKey, event.key)) return;
+    event.preventDefault();
+    go(byKey[event.key]);
+  });
+
+  document.querySelectorAll('[data-switch]').forEach((group) => {
+    const buttons = Array.from(group.querySelectorAll('[data-select]'));
+    const panels = Array.from(group.querySelectorAll('[data-choice]'));
+    const markers = Array.from(group.querySelectorAll('[data-diagram-select]'));
+    const activate = (id) => {
+      buttons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.select === id)));
+      panels.forEach((panel) => { panel.hidden = panel.id !== id; });
+      markers.forEach((marker) => marker.classList.toggle('selected', marker.dataset.diagramSelect === id));
+    };
+    buttons.forEach((button) => button.addEventListener('click', () => activate(button.dataset.select)));
+    markers.forEach((marker) => marker.addEventListener('click', () => {
+      const id = marker.dataset.diagramSelect;
+      const button = buttons.find((choice) => choice.dataset.select === id);
+      if (!button) return;
+      activate(id);
+      button.focus({ preventScroll: true });
+      button.scrollIntoView({ block: 'center' });
+    }));
+    activate(buttons.find((button) => button.getAttribute('aria-pressed') === 'true').dataset.select);
+  });
+
+  const gateProfiles = {
+    paranoid: ['network_write', 'verify', 'destructive'],
+    normal: ['verify', 'destructive'],
+    yolo: ['destructive']
+  };
+  const profileButtons = Array.from(document.querySelectorAll('[data-profile]'));
+  const modeButtons = Array.from(document.querySelectorAll('[data-mode]'));
+  const profileResult = document.querySelector('#profile-result');
+  const risks = Array.from(document.querySelectorAll('[data-risk]'));
+  let profile = 'normal';
+  let mode = 'interactive';
+
+  function updateRiskTable() {
+    const gates = new Set(gateProfiles[profile]);
+    if (mode === 'interactive') {
+      gates.add('verify');
+      gates.add('destructive');
+      gates.add('significant');
+    }
+    risks.forEach((cell) => {
+      const gated = gates.has(cell.dataset.risk);
+      cell.textContent = gated ? 'Approval required' : 'No approval required';
+      cell.classList.toggle('gated', gated);
+      cell.classList.toggle('clear', !gated);
+    });
+    profileButtons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.profile === profile)));
+    modeButtons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.mode === mode)));
+    const note = mode === 'interactive' ? 'Profile rules and additional orchestrator approval points.' : 'Profile rules only.';
+    profileResult.textContent = profile + ' + ' + mode + ' · ' + note;
+  }
+
+  profileButtons.forEach((button) => button.addEventListener('click', () => {
+    profile = button.dataset.profile;
+    updateRiskTable();
+  }));
+  modeButtons.forEach((button) => button.addEventListener('click', () => {
+    mode = button.dataset.mode;
+    updateRiskTable();
+  }));
+
+  const filters = Array.from(document.querySelectorAll('[data-filter]'));
+  const cards = Array.from(document.querySelectorAll('.matrix [data-zone]'));
+  const matrixStatus = document.querySelector('#matrix-status');
+  filters.forEach((button) => button.addEventListener('click', () => {
+    const selected = button.dataset.filter;
+    filters.forEach((option) => option.setAttribute('aria-pressed', String(option === button)));
+    cards.forEach((card) => { card.hidden = selected !== 'All threats' && card.dataset.zone !== selected; });
+    matrixStatus.textContent = 'Threats shown: ' + cards.filter((card) => !card.hidden).length;
+  }));
+
+  document.documentElement.classList.add('js');
+  showHash();
+  if (active === -1) show(0);
+})();
+
+</script>
+</body>
+</html>

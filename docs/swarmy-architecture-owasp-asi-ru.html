@@ -1,0 +1,1424 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Swarmy · Архитектура и безопасность по OWASP ASI</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #242832;
+  --rail: #1b1f27;
+  --panel: #20252e;
+  --well: #181d25;
+  --line: #394351;
+  --text: #e7edf5;
+  --muted: #b2bfce;
+  --dim: #9aa9bd;
+  --blue: #83baf5;
+  --cyan: #83d4d8;
+  --green: #aedb91;
+  --violet: #d3a9f3;
+  --amber: #f0bf88;
+  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+  --rail-width: 224px;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.53 var(--sans); }
+[hidden] { display: none !important; }
+a, button { -webkit-tap-highlight-color: transparent; }
+button { font: inherit; color: inherit; cursor: pointer; }
+a { color: var(--blue); text-underline-offset: .2em; }
+a:hover { color: var(--text); }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+h1, h2, h3, p, figure { margin: 0; }
+h1, h2, h3 { line-height: 1.12; }
+code, kbd { font-family: var(--mono); overflow-wrap: anywhere; }
+p code, li code, td code { font-size: .88em; color: var(--cyan); }
+kbd { border: 1px solid var(--line); border-radius: 4px; background: var(--well); padding: 2px 6px; color: var(--muted); font-size: .75rem; }
+.skip { position: fixed; z-index: 20; top: .75rem; left: .75rem; transform: translateY(-200%); padding: .6rem; background: var(--well); }
+.skip:focus { transform: none; }
+.deck { display: grid; grid-template-columns: var(--rail-width) minmax(0, 1fr); min-height: 100vh; min-height: 100dvh; }
+.rail { background: var(--rail); border-right: 1px solid var(--line); padding: 23px 15px 20px; position: sticky; top: 0; align-self: start; height: 100vh; height: 100dvh; display: flex; flex-direction: column; min-height: 0; z-index: 3; }
+.brand { display: flex; align-items: center; gap: 12px; color: var(--text); text-decoration: none; font: 700 1.28rem var(--mono); margin: 0 8px; width: fit-content; }
+.mark { display: inline-grid; place-items: center; transform: rotate(45deg); width: 14px; height: 14px; border: 1px solid var(--green); margin: 0 3px; }
+.mark::after { content: ''; width: 6px; height: 6px; background: var(--green); }
+.rail-meta { color: var(--dim); margin: 8px 8px 15px; font: .67rem/1.45 var(--mono); letter-spacing: .04em; }
+.rail nav { overflow: auto; scrollbar-width: thin; padding: 2px 2px 5px; }
+.nav-group { padding: 2px 0; }
+.nav-group + .nav-group { margin-top: 6px; }
+.nav-label { margin: 8px 8px 4px; color: var(--dim); text-transform: uppercase; font: .65rem var(--mono); letter-spacing: .07em; }
+.nav-link { display: flex; align-items: center; gap: 8px; min-height: 31px; border-left: 2px solid transparent; border-radius: 4px; padding: 4px 7px; color: var(--muted); font-size: .78rem; line-height: 1.2; text-decoration: none; }
+.nav-link span { font: .65rem var(--mono); color: var(--dim); min-width: 3.9ch; }
+.nav-link:hover { background: #282f3a; color: var(--text); }
+.nav-link[aria-current] { border-left-color: var(--blue); background: #2b3747; color: var(--text); }
+.nav-link[aria-current] span { color: var(--blue); }
+.menu-toggle { display: none; }
+.workspace { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; }
+.js .workspace { height: 100vh; height: 100dvh; }
+.top, .foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--bg); padding-inline: clamp(20px, 4vw, 68px); }
+.top { min-height: 56px; border-bottom: 1px solid var(--line); }
+.breadcrumb, .snapshot { font: .73rem var(--mono); color: var(--dim); }
+.breadcrumb { color: var(--muted); }
+.snapshot { white-space: nowrap; }
+.stage { min-width: 0; }
+.js .stage { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.slide { max-width: 1320px; margin: auto; padding: clamp(24px, 3.8vw, 57px) clamp(20px, 4vw, 68px) clamp(30px, 4vw, 58px); }
+.slide:focus, .slide h1:focus, .slide h2:focus { outline: none; }
+.slide-header { margin-bottom: clamp(21px, 3vw, 36px); }
+.kicker { margin-bottom: 11px; color: var(--accent, var(--blue)); font: 650 .77rem/1.4 var(--mono); letter-spacing: .075em; text-transform: uppercase; }
+.slide-header h2 { font-size: clamp(2.1rem, 3.8vw, 3.65rem); letter-spacing: -.05em; max-width: 29ch; text-wrap: balance; }
+.deck-lede { color: var(--muted); margin-top: 12px; max-width: 73ch; font-size: clamp(.95rem, 1.28vw, 1.16rem); }
+.hero { min-height: min(660px, calc(100dvh - 118px)); display: grid; align-content: center; }
+.hero-inner { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, .86fr); gap: clamp(25px, 5vw, 78px); align-items: center; }
+.hero h1 { font-size: clamp(3rem, 5.25vw, 5.6rem); font-weight: 720; letter-spacing: -.066em; line-height: 1.015; }
+.hero h1 span { display: block; color: var(--blue); }
+.hero .deck-lede { max-width: 38ch; margin-top: 21px; }
+.actions { margin-top: 26px; display: flex; align-items: center; flex-wrap: wrap; gap: 10px 20px; }
+.primary, .secondary { display: inline-flex; align-items: center; gap: 12px; justify-content: center; min-height: 44px; font-weight: 680; text-decoration: none; }
+.primary { padding: 10px 14px; background: var(--blue); border: 1px solid var(--blue); color: var(--well); border-radius: 7px; }
+.primary:hover { color: var(--well); background: #afd6ff; }
+.secondary { color: var(--text); }
+.secondary:hover { color: var(--blue); }
+.hero-board { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; box-shadow: 0 12px 40px #11151c32; }
+.board-label { padding: 12px 17px; display: flex; justify-content: space-between; align-items: center; gap: 10px; background: var(--well); border-bottom: 1px solid var(--line); font: .73rem var(--mono); }
+.board-label span:last-child { color: var(--green); }
+.dotted { background-image: radial-gradient(#4b596a 0.65px, transparent .75px); background-size: 15px 15px; }
+.hero-schematic { padding: 23px 15px 25px; display: grid; justify-items: center; }
+.hero-node { text-align: center; padding: 9px 13px; border-radius: 6px; outline: 1px solid var(--line); background: var(--well); font: .82rem var(--mono); }
+.hero-node strong { color: var(--accent, var(--text)); }
+.hero-node.center { outline-color: #5b7a9e; padding: 12px 15px; }
+.hero-branches { display: grid; width: 100%; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; position: relative; }
+.hero-branches::before { content: ''; border-top: 1px solid #6b7787; position: absolute; top: 0; left: 16.66%; right: 16.66%; }
+.hero-branches a { position: relative; margin-top: 13px; text-decoration: none; overflow-wrap: anywhere; }
+.hero-branches a::before { content: ''; border-left: 1px solid #6b7787; height: 13px; bottom: 100%; left: 50%; position: absolute; }
+.hero-branches a:hover { outline-color: var(--accent); }
+.wire { color: var(--dim); line-height: 1; display: grid; place-items: center; min-height: 27px; }
+.board-foot { border-top: 1px solid var(--line); padding: 12px 15px; display: flex; justify-content: center; gap: 14px; flex-wrap: wrap; color: var(--muted); font-size: .76rem; }
+.board-foot span::before { content: ''; display: inline-block; margin-right: 6px; height: 6px; width: 6px; border-radius: 50%; background: var(--accent); vertical-align: 2px; }
+.cover-note { margin-top: clamp(30px, 5vw, 64px); border-top: 1px solid var(--line); padding-top: 14px; color: var(--dim); font-size: .84rem; }
+.blue { --accent: var(--blue); }
+.cyan { --accent: var(--cyan); }
+.green { --accent: var(--green); }
+.violet { --accent: var(--violet); }
+.amber { --accent: var(--amber); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.split { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 18px; align-items: stretch; }
+.details-panel { padding: clamp(17px, 2.2vw, 28px); }
+.details-panel h3 { font-size: 1.38rem; margin-bottom: 9px; }
+.details-panel p { color: var(--muted); }
+.details-panel p + p { margin-top: 13px; }
+.layer-figure { padding: 15px; }
+.layer { display: grid; grid-template-columns: 2.4rem minmax(0, 1fr); gap: 10px; align-items: center; background: var(--well); text-align: left; width: 100%; padding: 10px 11px; border-radius: 7px; border: 1px solid var(--line); }
+.layer b { color: var(--accent); font: 700 .88rem var(--mono); }
+.layer strong, .layer small { display: block; }
+.layer strong { font-size: .98rem; }
+.layer small { margin-top: 3px; font-size: .79rem; color: var(--muted); }
+.layer:hover, .step:hover { border-color: var(--accent); }
+.layer[aria-pressed=true], .step[aria-pressed=true] { border-color: var(--accent); background: #293442; }
+.layer-figure .wire { min-height: 22px; }
+.boundaries { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+.boundary { background: #202630; min-width: 0; padding: 11px 13px; border-left: 2px solid var(--accent); }
+.boundary b { font-size: .85rem; display: block; }
+.boundary p { margin-top: 3px; color: var(--muted); font-size: .82rem; }
+.stepper { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 23px; margin-bottom: 13px; }
+.step { text-align: left; min-width: 0; padding: 12px; background: var(--well); border: 1px solid var(--line); border-radius: 7px; position: relative; line-height: 1.2; overflow-wrap: anywhere; }
+.step:not(:last-child)::after { content: '→'; position: absolute; top: 50%; transform: translateY(-50%); right: -20px; color: var(--dim); pointer-events: none; }
+.step b { display: block; font: 650 .74rem var(--mono); color: var(--accent); margin-bottom: 6px; }
+.flow-details { min-height: 113px; }
+.metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; border-block: 1px solid var(--line); margin-top: 16px; }
+.metric { padding: 10px; }
+.metric + .metric { border-left: 1px solid var(--line); }
+.metric strong { display: block; color: var(--blue); font: 700 clamp(1.05rem, 2.1vw, 1.75rem) var(--mono); }
+.metric span { display: block; color: var(--muted); font-size: .78rem; line-height: 1.28; margin-top: 4px; }
+.fig-note { margin-top: 8px; color: var(--dim); font-size: .8rem; }
+.callout { margin-top: 15px; border: 1px solid #725741; border-left: 3px solid var(--amber); border-radius: 7px; padding: 12px 15px; font-size: .93rem; background: #2a2527; }
+.callout b { display: block; color: var(--amber); margin-bottom: 3px; }
+.callout p { color: var(--text); }
+.data-fork { margin-top: 14px; }
+.selector { display: flex; flex-wrap: wrap; gap: 7px; }
+.selector button { padding: 6px 11px; border: 1px solid var(--line); background: var(--well); border-radius: 6px; color: var(--muted); }
+.selector button:hover, .selector button[aria-pressed=true] { border-color: var(--accent, var(--blue)); color: var(--text); background: #293442; }
+.profile-toolbar { display: flex; flex-wrap: wrap; gap: 11px 24px; margin-bottom: 15px; }
+.selector-label { display: block; color: var(--muted); margin-bottom: 5px; font-size: .8rem; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); font-size: .86rem; }
+th { color: var(--muted); text-align: left; }
+tbody tr:last-child > * { border-bottom: 0; }
+.gated { color: var(--amber); }
+.clear { color: var(--muted); }
+.profile-result { padding: 10px 14px; color: var(--muted); border-top: 1px solid var(--line); font-size: .87rem; }
+.handoff { display: flex; flex-wrap: wrap; gap: 5px 13px; margin-top: 12px; align-items: center; font-size: .86rem; color: var(--muted); }
+.handoff span:not(:last-child)::after { content: '→'; margin-left: 13px; color: var(--blue); }
+.matrix-tools { margin-top: -6px; margin-bottom: 15px; }
+.matrix { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 13px; }
+.matrix a { display: grid; grid-template-columns: 3.55rem minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 10px 11px; min-height: 68px; color: var(--text); text-decoration: none; }
+.matrix a:hover { border-color: var(--accent); }
+.matrix-id { color: var(--accent); font: 700 .78rem var(--mono); }
+.matrix-title { display: block; font-weight: 670; font-size: .91rem; line-height: 1.23; }
+.matrix small { display: block; color: var(--muted); font-size: .74rem; margin-top: 4px; line-height: 1.25; }
+.matrix-arrow { color: var(--accent); }
+.asi .slide-header h2 { max-width: 35ch; }
+.asi .slide-header { margin-bottom: 20px; }
+.asi-name { font: .8rem/1.5 var(--mono); color: var(--muted); margin-top: 10px; }
+.asi-grid { display: grid; grid-template-columns: minmax(0, .75fr) minmax(0, 1.25fr); gap: 14px; }
+.risk-panel { padding: 16px 17px; }
+.risk-panel h3, .controls h3 { font-size: 1.05rem; }
+.risk-panel p { color: var(--muted); font-size: .94rem; margin-top: 6px; }
+.track { list-style: none; margin: 13px 0 4px; padding: 0; display: grid; gap: 16px; }
+.track li { position: relative; display: flex; align-items: center; min-height: 33px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 5px; background: var(--well); font: .76rem/1.25 var(--mono); }
+.track li:last-child { border-color: var(--accent); color: var(--accent); }
+.track li:not(:last-child)::after { content: '↓'; color: var(--dim); position: absolute; inset: auto auto -17px 12px; }
+.controls { padding: 15px 17px; }
+.controls ul { list-style: none; margin: 6px 0 0; padding: 0; }
+.controls li { padding: 8px 1px 9px 15px; position: relative; color: var(--muted); font-size: .92rem; }
+.controls li + li { border-top: 1px solid var(--line); }
+.controls li::before { content: ''; position: absolute; width: 5px; height: 5px; background: var(--accent); border-radius: 50%; left: 0; top: 16px; }
+.controls li strong { display: block; color: var(--text); margin-bottom: 2px; }
+.asi-actions { display: flex; flex-wrap: wrap; gap: 7px 19px; margin-top: 13px; font-size: .84rem; }
+.refs { margin-top: 14px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
+.refs summary { padding: 8px 11px; font-size: .83rem; color: var(--blue); cursor: pointer; }
+.refs ul { padding: 4px 14px 12px 31px; margin: 0; }
+.refs li { padding: 2px 0; color: var(--muted); font-size: .8rem; }
+.refs li code { color: var(--text); }
+.closing { display: grid; gap: 9px; }
+.closing div { display: grid; grid-template-columns: minmax(0, 13rem) minmax(0, 1fr); gap: 11px 20px; border-left: 3px solid var(--accent); padding: 12px 15px; }
+.closing h3 { font-size: 1rem; color: var(--accent); }
+.closing p { color: var(--muted); font-size: .93rem; }
+.method { margin-top: 15px; color: var(--muted); font-size: .88rem; max-width: 80ch; }
+.foot { display: none; }
+.js .foot { display: flex; min-height: 56px; border-top: 1px solid var(--line); }
+.foot button { border: 1px solid var(--line); border-radius: 6px; background: var(--well); padding: 5px 10px; min-height: 35px; color: var(--text); font-size: .84rem; }
+.foot button:not(:disabled):hover { border-color: var(--blue); }
+.foot button:disabled { opacity: .46; cursor: default; }
+.counter { color: var(--muted); font: .75rem var(--mono); white-space: nowrap; }
+.foot-middle { display: flex; align-items: center; gap: 12px; }
+.progress { width: clamp(55px, 9vw, 136px); height: 4px; border-radius: 10px; background: var(--line); overflow: hidden; }
+.progress span { background: var(--blue); display: block; height: 100%; width: 0; transition: width 180ms ease-out; }
+.sr { position: absolute; height: 1px; width: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.noscript { padding: 10px 22px; color: var(--muted); }
+.coordination-map { overflow: hidden; }
+.coordination-grid { display: grid; justify-items: center; padding: 15px; }
+.coordination-node { display: block; min-width: 0; padding: 9px 10px; text-align: center; border: 1px solid var(--line); border-radius: 6px; background: var(--well); }
+.coordination-node strong { display: block; color: var(--accent); font-size: .88rem; line-height: 1.3; }
+.coordination-node small { display: block; color: var(--muted); font-size: .75rem; line-height: 1.35; margin-top: 3px; }
+button.coordination-node:hover, .coordination-node[aria-pressed=true] { border-color: var(--accent); background: #293442; }
+.coordination-flow { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 5px; min-height: 29px; font-size: .76rem; color: var(--muted); }
+.coordination-flow span { color: var(--blue); }
+.coordination-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; }
+.coordination-notes p { font-size: .93rem; }
+.judge-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; margin-bottom: 15px; }
+.judge-facts div { min-width: 0; border-top: 2px solid var(--violet); padding: 8px 11px 9px; background: var(--panel); }
+.judge-facts code { display: block; font-size: .79rem; color: var(--violet); margin-bottom: 3px; }
+.judge-facts span { display: block; font-size: .82rem; color: var(--muted); }
+.judge-switch, .inventory-switch { margin-bottom: 9px; }
+.judge-detail, .inventory, .trust-notes { padding: 14px 16px; }
+.judge-detail h3, .inventory h3, .trust-notes h3 { font-size: 1.15rem; }
+.judge-detail p, .trust-notes p { color: var(--muted); font-size: .91rem; margin-top: 8px; }
+.judge-verdicts { display: grid; gap: 5px; margin: 11px 0 0; }
+.judge-verdicts div { display: grid; grid-template-columns: minmax(8.7rem, .24fr) minmax(0, 1fr); gap: 7px; padding: 6px 9px; background: var(--well); border-radius: 4px; }
+.judge-verdicts dt { font-size: .79rem; color: var(--violet); }
+.judge-verdicts dd { margin: 0; font-size: .85rem; color: var(--muted); }
+.inventory-tables { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 12px 20px; }
+.inventory-tables h4 { font-size: .84rem; margin: 12px 0 4px; color: var(--blue); }
+.inventory dl { margin: 0; display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1fr); gap: 0 9px; }
+.inventory dt, .inventory dd { margin: 0; padding-block: 4px; border-bottom: 1px solid var(--line); }
+.inventory dt { font: .78rem/1.45 var(--mono); color: var(--text); overflow-wrap: anywhere; }
+.inventory dd { color: var(--muted); font-size: .79rem; }
+.trust-slide .slide-header { margin-bottom: 18px; }
+.trust-figure { overflow: hidden; background: var(--well); }
+.trust-scroll { overflow-x: auto; scrollbar-width: thin; }
+.trust-scroll:focus-visible { outline-offset: -3px; }
+.trust-map { display: block; width: 100%; min-width: 810px; height: auto; }
+.trust-zone-fill { opacity: .8; }
+.trust-boundary { fill: none; stroke: #8d7ba3; stroke-width: 1.3; stroke-dasharray: 6 5; }
+.trust-boundary.inside { stroke: #a399ac; }
+.trust-zone-name, .trust-boundary-name { fill: #b6a4c7; font: 650 11px var(--mono); letter-spacing: .05em; }
+.trust-boundary-name { font-size: 9px; }
+.trust-arrows path { fill: none; stroke: #90a5bb; stroke-width: 1.5; marker-end: url(#trust-arrow); }
+.trust-arrows path.both { marker-start: url(#trust-arrow); }
+.trust-node rect { fill: #252e3a; stroke: #58677a; stroke-width: 1.15; }
+.trust-node.human rect { stroke: #9dc982; }
+.trust-node.vendor rect { stroke: #8bb9e7; }
+.trust-node.target rect { stroke: #dbb286; }
+.trust-node.storage rect { fill: #282632; stroke: #9d8caf; }
+.trust-node text { fill: #e7edf5; font: 660 14px var(--sans); text-anchor: middle; }
+.trust-node text.trust-node-sub { fill: #b2bfce; font: 11px var(--sans); }
+.trust-mark { cursor: pointer; }
+.trust-mark path { fill: none; stroke: #d3a9f3; stroke-width: 1; }
+.trust-mark circle { fill: #d3a9f3; stroke: #181d25; stroke-width: 1.3; }
+.trust-mark rect { fill: #322942; stroke: #967cb0; }
+.trust-mark text { fill: #f0e2fb; font: 650 10.6px var(--mono); text-anchor: middle; }
+.trust-mark:hover rect, .trust-mark.selected rect { fill: #543c70; stroke: #e7c2ff; }
+.trust-mark.selected circle { fill: #f1d8ff; }
+.trust-caption { display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 9px 13px; border-top: 1px solid var(--line); color: var(--muted); font-size: .78rem; }
+.trust-caption span { display: inline-flex; gap: 7px; align-items: center; }
+.trust-key { font: .86rem var(--mono); color: var(--violet); }
+.trust-key.boundary-key { width: 1.2rem; border-top: 1px dashed var(--violet); }
+.trust-key.flow-key { color: var(--muted); }
+.trust-key.badge-key { border: 1px solid var(--violet); border-radius: 3px; padding: 0 3px; font-size: .68rem; }
+.trust-picker { margin: 12px 0 8px; --accent: var(--violet); }
+.trust-picker button { font-size: .82rem; }
+.trust-picker code { color: var(--violet); }
+.trust-risk-links { font-family: var(--mono); }
+@media (max-width: 950px) {
+  :root { --rail-width: 192px; }
+  .hero-inner { grid-template-columns: minmax(0, 1fr); gap: 24px; }
+  .hero-board { max-width: 560px; }
+  .inventory-tables, .coordination-split { grid-template-columns: minmax(0, 1fr); }
+  .inventory-tables { gap: 3px; }
+}
+@media (max-width: 740px) {
+  .deck { grid-template-columns: minmax(0, 1fr); }
+  .rail { height: auto; padding: 10px 15px; border-right: 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .brand { margin: 0 3px; font-size: 1rem; }
+  .rail-meta { display: none; }
+  .rail nav { grid-column: 1 / -1; max-height: 53vh; margin-top: 8px; padding: 0; }
+  .js .rail nav { display: none; position: absolute; top: 100%; inset-inline: 0; margin: 0; padding: 5px 15px 11px; background: var(--rail); border-bottom: 1px solid var(--line); }
+  .js .rail.menu-open nav { display: block; }
+  .js .menu-toggle { display: inline-block; border: 1px solid var(--line); border-radius: 6px; padding: 5px 9px; background: var(--well); color: var(--text); font-size: .8rem; }
+  .js .workspace { height: calc(100dvh - 53px); }
+  .top, .js .foot { min-height: 46px; }
+  .slide { padding-top: 23px; }
+  .hero { min-height: 0; }
+  .hero h1 { max-width: 12ch; }
+  .cover-note { margin-top: 25px; }
+  .foot-middle kbd { display: none; }
+}
+@media (max-width: 510px) {
+  h2 { overflow-wrap: anywhere; }
+  .snapshot { font-size: .64rem; }
+  .breadcrumb { font-size: .68rem; }
+  .split, .matrix, .asi-grid, .closing div { grid-template-columns: minmax(0, 1fr); }
+  .boundaries { grid-template-columns: minmax(0, 1fr); }
+  .metric { padding-inline: 5px; }
+  .metric span { font-size: .69rem; }
+  .stepper { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .step:not(:last-child)::after { display: none; }
+  .hero-schematic { padding-inline: 10px; }
+  .hero-node { font-size: .72rem; }
+  .hero h1 { font-size: clamp(2.4rem, 9.5vw, 3rem); }
+  .flow-details { min-height: 0; }
+  .judge-facts { grid-template-columns: minmax(0, 1fr); }
+  .judge-verdicts div { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .inventory dl { grid-template-columns: minmax(0, 1fr); }
+  .inventory dt { border-bottom: 0; padding-bottom: 0; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+@media print {
+  :root { color-scheme: dark; }
+  body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .deck, .workspace, .js .workspace, .stage { display: block; height: auto; overflow: visible; }
+  .rail, .top, .js .foot, .actions, .matrix-tools, .profile-toolbar { display: none !important; }
+  .slide, .slide[hidden] { display: block !important; break-before: page; break-inside: avoid; min-height: auto; max-width: none; padding: 25px; }
+  .slide:first-of-type { break-before: auto; }
+  .matrix a[hidden] { display: grid !important; }
+  .slide-header h2 { font-size: 32px; }
+  .hero h1 { font-size: 45px; }
+}
+
+</style>
+</head>
+<body>
+<a class="skip" href="#stage">К содержанию слайда</a>
+<div class="deck">
+  <aside class="rail">
+    <a class="brand" href="#overview"><span class="mark" aria-hidden="true"></span>swarmy</a>
+    <div class="rail-meta">АРХИТЕКТУРА / БЕЗОПАСНОСТЬ</div>
+    <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="deck-nav">Оглавление</button>
+    <nav id="deck-nav" aria-label="Слайды">
+      <div class="nav-group">
+        <p class="nav-label">Архитектура</p>
+        <a class="nav-link" href="#overview">Обзор</a>
+        <a class="nav-link" href="#architecture">Слои и границы</a>
+        <a class="nav-link" href="#coordination">Взаимодействие агентов</a>
+        <a class="nav-link" href="#perimeter">Сетевой периметр</a>
+        <a class="nav-link" href="#context">Данные и контекст</a>
+        <a class="nav-link" href="#hitl">Решения оператора</a>
+        <a class="nav-link" href="#judge">LLM-судья</a>
+        <a class="nav-link" href="#tool-inventory">Встроенные инструменты</a>
+      </div>
+      <div class="nav-group">
+        <p class="nav-label">OWASP ASI 2026</p>
+        <a class="nav-link" href="#matrix">Карта угроз</a>
+        <a class="nav-link" href="#trust-model">Модель угроз</a>
+        <a class="nav-link" href="#asi01"><span>ASI01</span>Подмена цели</a>
+<a class="nav-link" href="#asi02"><span>ASI02</span>Злоупотребление инструментом</a>
+<a class="nav-link" href="#asi03"><span>ASI03</span>Права и идентичность</a>
+<a class="nav-link" href="#asi04"><span>ASI04</span>Цепочка поставок</a>
+<a class="nav-link" href="#asi05"><span>ASI05</span>Исполнение кода</a>
+<a class="nav-link" href="#asi06"><span>ASI06</span>Отравление памяти</a>
+<a class="nav-link" href="#asi07"><span>ASI07</span>Связь агентов</a>
+<a class="nav-link" href="#asi08"><span>ASI08</span>Каскад отказов</a>
+<a class="nav-link" href="#asi09"><span>ASI09</span>Доверие оператора</a>
+<a class="nav-link" href="#asi10"><span>ASI10</span>Агент вышел из роли</a>
+      </div>
+      <div class="nav-group"><a class="nav-link" href="#conclusion">Выводы и источники</a></div>
+    </nav>
+  </aside>
+
+  <div class="workspace">
+    <header class="top">
+      <span class="breadcrumb">Архитектура и безопасность</span>
+      <span class="snapshot">v0.1.0 / e76f5ea</span>
+    </header>
+    <main id="stage" class="stage" tabindex="-1">
+      <noscript><p class="noscript">Слайды доступны ниже. Для пошагового режима и интерактивных схем включите JavaScript.</p></noscript>
+      <section id="overview" class="slide hero" aria-labelledby="overview-title" data-crumb="Обзор">
+        <div class="hero-inner">
+          <div>
+            <p class="kicker">OWASP Top 10 for Agentic Applications 2026</p>
+            <h1 id="overview-title" tabindex="-1">Архитектура <span>и безопасность</span></h1>
+            <p class="deck-lede">Как Swarmy ограничивает действия агентов и что остаётся открытым по каждой из десяти угроз OWASP ASI.</p>
+            <div class="actions">
+              <a class="primary" href="#architecture">Разобрать архитектуру <span aria-hidden="true">→</span></a>
+              <a class="secondary" href="#matrix">К карте ASI <span aria-hidden="true">↗</span></a>
+            </div>
+          </div>
+          <figure class="hero-board" aria-labelledby="cover-diagram">
+            <figcaption class="board-label" id="cover-diagram"><span>Контуры защиты</span><span>SWARMY / v0.1</span></figcaption>
+            <div class="hero-schematic dotted">
+              <div class="hero-node green"><strong>Оператор</strong></div>
+              <span class="wire" aria-hidden="true">↓</span>
+              <div class="hero-node center blue"><strong>Оркестратор + субагенты</strong></div>
+              <span class="wire" aria-hidden="true">↓</span>
+              <div class="hero-branches">
+                <a class="hero-node blue" href="#perimeter"><strong>Guardrails</strong></a>
+                <a class="hero-node cyan" href="#context"><strong>Проектор</strong></a>
+                <a class="hero-node violet" href="#hitl"><strong>HITL</strong></a>
+              </div>
+            </div>
+            <div class="board-foot"><span class="blue">Действия</span><span class="cyan">Данные для модели</span><span class="violet">Согласования</span></div>
+          </figure>
+        </div>
+        <p class="cover-note">Анализ локальной рабочей копии Swarmy на базе <code>e76f5ea</code> · 2 декабря 2026</p>
+      </section>
+
+      <section id="architecture" class="slide" aria-labelledby="architecture-title" data-crumb="Слои и границы">
+        <header class="slide-header">
+          <p class="kicker">Архитектура / компоненты</p>
+          <h2 id="architecture-title" tabindex="-1">Сессия собирает три слоя в одном процессе</h2>
+          <p class="deck-lede">Swarmy — локальный инструмент веб-пентеста с одним оператором. Выберите слой, чтобы увидеть его роль в защите.</p>
+        </header>
+        <div class="split" data-switch>
+          <div class="panel layer-figure dotted" role="group" aria-label="Слои Swarmy">
+            <button type="button" class="layer violet" data-select="layer-ui" aria-controls="layer-ui" aria-pressed="false"><b>L2</b><span><strong>CLI и консоль Textual</strong><small>Запуск, наблюдение и решения</small></span></button>
+            <span class="wire" aria-hidden="true">↓</span>
+            <button type="button" class="layer blue" data-select="layer-core" aria-controls="layer-core" aria-pressed="true"><b>L1</b><span><strong>Ядро Swarmy</strong><small>Session, инструменты, правила, память</small></span></button>
+            <span class="wire" aria-hidden="true">↓</span>
+            <button type="button" class="layer cyan" data-select="layer-graph" aria-controls="layer-graph" aria-pressed="false"><b>L0</b><span><strong>deepagents / LangGraph</strong><small>Граф, делегации, middleware и чекпойнты</small></span></button>
+          </div>
+          <div class="panel details-panel" aria-live="polite">
+            <div id="layer-ui" data-choice><h3>Операторская граница</h3><p>CLI открывает или возобновляет <code>Session</code> и запускает Textual. Консоль читает данные и передаёт решения через <code>SessionView</code>.</p><p>Связанные риски <a href="#asi09">ASI09</a> и <a href="#asi10">ASI10</a>.</p></div>
+            <div id="layer-core" data-choice><h3>Единая точка сборки</h3><p><code>Session</code> создаёт общий HTTP-клиент, лимитер, проектор и хранилища. Правила исполнения находятся здесь, а <code>ModuleLoader</code> собирает наборы инструментов для агентов.</p><p>Связанные риски <a href="#asi02">ASI02</a>, <a href="#asi04">ASI04</a> и <a href="#asi08">ASI08</a>.</p></div>
+            <div id="layer-graph" data-choice><h3>Управление выполнением</h3><p><code>Engine</code> собирает граф через <code>create_deep_agent</code>. Делегация идёт через <code>task()</code>, согласования через <code>interrupt_on</code>, состояние через SQLite-чекпойнтер.</p><p>Связанные риски <a href="#asi07">ASI07</a> и <a href="#asi09">ASI09</a>.</p></div>
+          </div>
+        </div>
+        <div class="boundaries">
+          <div class="boundary blue"><b>Цель тестирования</b><p>Внешний HTTP через клиент платформы. Ответы цели недоверенные.</p></div>
+          <div class="boundary cyan"><b>Провайдер модели</b><p>Отдельный внешний канал. Часть данных сессии поступает в контекст модели.</p></div>
+          <div class="boundary amber"><b>Пользовательские модули</b><p>Python-код внутри процесса с правами оператора. Граница доверия проходит по установке.</p></div>
+        </div>
+        <details class="refs"><summary>Опорные места в репозитории</summary><ul>
+          <li><code>src/swarmy/cli.py:325–370</code> — вход и запуск консоли</li>
+          <li><code>src/swarmy/core/session.py:634–794</code> — сборка сессии</li>
+          <li><code>src/swarmy/core/engine.py:382–392</code> — сборка графа</li>
+          <li><code>tests/unit/test_architecture.py</code> — проверка границ импортов</li>
+        </ul></details>
+      </section>
+
+      <section id="coordination" class="slide violet" aria-labelledby="coordination-title" data-crumb="Взаимодействие агентов">
+  <header class="slide-header">
+    <p class="kicker">Архитектура / координация роя</p>
+    <h2 id="coordination-title" tabindex="-1">Оркестратор делегирует, субагенты делятся результатами через память</h2>
+    <p class="deck-lede">Выберите узел схемы, чтобы увидеть, как передаются задачи, результаты и события.</p>
+  </header>
+  <div class="split coordination-split" data-switch>
+    <figure class="panel coordination-map" aria-labelledby="coordination-caption">
+      <figcaption class="board-label" id="coordination-caption"><span>Каналы взаимодействия</span><span>Одна сессия</span></figcaption>
+      <div class="coordination-grid dotted">
+        <button type="button" class="coordination-node blue" data-select="coord-task" aria-controls="coord-task" aria-pressed="true">
+          <strong>Оркестратор</strong><small>Выбирает исполнителя и получает результат</small>
+        </button>
+        <div class="coordination-flow"><span aria-hidden="true">↓</span><code>task()</code> <span aria-hidden="true">· ↑</span> результат</div>
+        <div class="coordination-pair">
+          <div class="coordination-node blue"><strong>Профильный субагент</strong><small>Подходящая специализация</small></div>
+          <button type="button" class="coordination-node violet" data-select="coord-generalist" aria-controls="coord-generalist" aria-pressed="false">
+            <strong><code>generalist</code></strong><small>Запускается, если подходящего специалиста нет</small>
+          </button>
+        </div>
+        <div class="coordination-pair coordination-channel">
+          <div class="coordination-flow"><span aria-hidden="true">↕</span> <code>memory_*</code></div>
+          <div class="coordination-flow"><span aria-hidden="true">↓</span> <code>emit_event</code></div>
+        </div>
+        <div class="coordination-pair">
+          <button type="button" class="coordination-node cyan" data-select="coord-memory" aria-controls="coord-memory" aria-pressed="false">
+            <strong>Общая память</strong><small>Сохранение и повторное чтение</small>
+          </button>
+          <button type="button" class="coordination-node green" data-select="coord-events" aria-controls="coord-events" aria-pressed="false">
+            <strong>Журнал → EventBus</strong><small>Уведомления в консоль и оркестратору</small>
+          </button>
+        </div>
+      </div>
+    </figure>
+    <div class="panel details-panel coordination-notes" aria-live="polite">
+      <div id="coord-task" data-choice>
+        <h3>Задача вниз, результат обратно</h3>
+        <p>Оркестратор выбирает роль по <code>description</code> и передаёт цель через <code>task()</code>. Отдельные делегации могут идти параллельно. По умолчанию у субагента изолированный контекст. Режим <code>fork</code> позволяет использовать контекст родителя.</p>
+        <p>Текст результата проходит через проектор. <code>correlation_id</code> связывает делегацию с её событиями. При возобновлении того же прерванного вызова идентификатор сохраняется.</p>
+      </div>
+      <div id="coord-generalist" data-choice>
+        <h3>Новый запуск по запросу оркестратора</h3>
+        <p><code>ModuleLoader</code> добавляет роль <code>generalist</code> при сборке сессии. Если подходящей специализации нет, оркестратор через <code>task()</code> запускает отдельный экземпляр <code>generalist</code> для этой задачи.</p>
+        <p><code>generalist</code> использует платформенные инструменты и общие guardrails. Для изменяющих HTTP-операций его манифест добавляет обязательное согласование. <a href="#tool-inventory">Инструменты по ролям</a></p>
+      </div>
+      <div id="coord-memory" data-choice>
+        <h3>Субагенты используют общие записи</h3>
+        <p>Один субагент сохраняет наблюдение через <code>memory_*</code>. Другой субагент или оркестратор читает эту запись через API общей памяти, когда она нужна. Текст чтения проецируется в контекст вызывающего агента.</p>
+        <p>Контексты делегаций живут отдельно от общей предметной памяти. <a href="#context">Данные и контекст</a></p>
+      </div>
+      <div id="coord-events" data-choice>
+        <h3>События сообщают о ходе работы</h3>
+        <p>События, включая <code>TaskRequested</code> и <code>TaskCompleted</code>, записываются до публикации в шину. Модуль может публиковать объявленные типы событий. Консоль подписана на шину, а runtime по настроенным политикам передаёт выбранные уведомления оркестратору.</p>
+        <p>Субагент узнаёт о чужом результате из общей памяти или новой делегации оркестратора. <a href="#asi07">Риски межагентной связи</a></p>
+      </div>
+    </div>
+  </div>
+  <details class="refs"><summary>Опорные места в репозитории</summary><ul>
+    <li><code>src/swarmy/core/prompts.py:43–50</code> и <code>src/swarmy/core/prompts.py:112–128</code> — выбор роли по специализации</li>
+    <li><code>src/swarmy/modules/loader.py:1004–1032</code> и <code>src/swarmy/modules/generalist.py:116–140</code> — сборка и ограничения роли generalist</li>
+    <li><code>src/swarmy/core/runtime.py:467–516</code> и <code>src/swarmy/core/runtime.py:549–587</code> — жизненный цикл и корреляция делегации</li>
+    <li><code>src/swarmy/core/session.py:1179–1186</code>, <code>src/swarmy/events/emit.py:75–113</code> и <code>src/swarmy/core/runtime.py:847–876</code> — общая память, события и уведомления</li>
+    <li><code>docs/development/architecture.md §8.8, §9.4</code> — generalist, параллельность и режимы контекста</li>
+  </ul></details>
+</section>
+
+
+      <section id="perimeter" class="slide" aria-labelledby="perimeter-title" data-crumb="Сетевой периметр">
+        <header class="slide-header">
+          <p class="kicker">Архитектура / выход в сеть</p>
+          <h2 id="perimeter-title" tabindex="-1">Каждый HTTP-переход проверяется до соединения</h2>
+          <p class="deck-lede">Выберите этап обычного вызова через инструменты Swarmy. Judge и согласование действуют по конфигурации.</p>
+        </header>
+        <div data-switch>
+          <div class="stepper" role="group" aria-label="Этапы сетевого вызова">
+            <button type="button" class="step blue" data-select="net-tool" aria-controls="net-tool" aria-pressed="true"><b>01 / ГРАФ</b>Проверка вызова</button>
+            <button type="button" class="step blue" data-select="net-scope" aria-controls="net-scope" aria-pressed="false"><b>02 / КЛИЕНТ</b>Scope и DNS</button>
+            <button type="button" class="step blue" data-select="net-budget" aria-controls="net-budget" aria-pressed="false"><b>03 / ПЕРЕХОД</b>Общий лимит</button>
+            <button type="button" class="step cyan" data-select="net-response" aria-controls="net-response" aria-pressed="false"><b>04 / ОТВЕТ</b>Данные и редирект</button>
+          </div>
+          <div class="panel details-panel flow-details" aria-live="polite">
+            <div id="net-tool" data-choice><h3>Инварианты → правила движка → правила модуля</h3><p>Достаточно одного детерминированного запрета. <a href="#judge">LLM-судья</a>, если включён, может отметить или эскалировать вызов после этой проверки. Решение HITL на прерывании сохраняет действие guardrails.</p></div>
+            <div id="net-scope" data-choice><h3>Допустимые цель, метод и адрес</h3><p>Клиент проверяет схему, хост, порт, метки исключений и правила перехода. Проверенные DNS-адреса используют с привязкой к сессии и сохранением имени для SNI. Проверка адреса по подсетям действует, когда заданы <code>ip_subnets</code>.</p></div>
+            <div id="net-budget" data-choice><h3>Все делегации делят один лимитер</h3><p>Переход расходует слот общего бюджета, удерживает глобальный семафор и проходит лимит частоты хоста. На HTTP-клиенте заданы тайм-ауты соединения, чтения, записи и ожидания пула.</p></div>
+            <div id="net-response" data-choice><h3>Редирект начинает новый переход</h3><p>Автоматическое следование отключено. Клиент проверяет следующий адрес и заново приобретает лимит. При включённой записи доказательств исходный трафик сохраняется локально, в модель направляется проекция результата.</p></div>
+          </div>
+        </div>
+        <figure>
+          <div class="metrics" aria-label="Значения сетевых лимитов по умолчанию">
+            <div class="metric"><strong>5</strong><span>переходов/с на хост</span></div>
+            <div class="metric"><strong>8</strong><span>одновременных переходов</span></div>
+            <div class="metric"><strong>5 000</strong><span>слотов на запуск</span></div>
+            <div class="metric"><strong>5</strong><span>редиректов в цепочке</span></div>
+          </div>
+          <figcaption class="fig-note">Значения конфигурации по умолчанию. Счётчик находится в памяти лимитера и создаётся заново при открытии или возобновлении.</figcaption>
+        </figure>
+        <details class="refs"><summary>Опорные места в репозитории</summary><ul>
+          <li><code>src/swarmy/guardrails/pipeline.py:419–505</code> — порядок правил и judge</li>
+          <li><code>src/swarmy/tools/http/client.py:685–851</code> — проверки, отправка и повтор перехода</li>
+          <li><code>src/swarmy/tools/scope.py:426–454</code> — DNS-адреса и настройка подсетей</li>
+          <li><code>src/swarmy/core/config.py:265–276</code> — исходные лимиты</li>
+          <li><code>src/swarmy/core/session.py:643–653</code> — создание лимитера</li>
+        </ul></details>
+      </section>
+
+      <section id="context" class="slide cyan" aria-labelledby="context-title" data-crumb="Данные и контекст">
+        <header class="slide-header">
+          <p class="kicker">Архитектура / граница доверия</p>
+          <h2 id="context-title" tabindex="-1">Один поток идёт в доказательства, другой — в контекст</h2>
+          <p class="deck-lede">Проектор преобразует текст, который поступает в модель из инструментов и других предусмотренных потоков. Выберите шаг.</p>
+        </header>
+        <div data-switch>
+          <div class="stepper" role="group" aria-label="Порядок преобразований">
+            <button type="button" class="step" data-select="ctx-mask" aria-controls="ctx-mask" aria-pressed="true"><b>01</b>Маскирование</button>
+            <button type="button" class="step" data-select="ctx-budget" aria-controls="ctx-budget" aria-pressed="false"><b>02</b>Бюджет текста</button>
+            <button type="button" class="step" data-select="ctx-mark" aria-controls="ctx-mark" aria-pressed="false"><b>03</b>Маркировка</button>
+            <button type="button" class="step" data-select="ctx-normalize" aria-controls="ctx-normalize" aria-pressed="false"><b>04</b>Нормализация</button>
+          </div>
+          <div class="panel details-panel flow-details" aria-live="polite">
+            <div id="ctx-mask" data-choice><h3>Секреты маскируются до обрезки</h3><p>Известные значения и распознаваемые форматы заменяются масками. Порядок защищает от сохранения фрагмента секрета на границе байтового бюджета.</p></div>
+            <div id="ctx-budget" data-choice><h3>Размер зависит от класса данных</h3><p>Проектор ограничивает размер в байтах и добавляет отметку об обрезке. Сырой источник сохраняет своё содержимое в пределах собственных лимитов записи.</p></div>
+            <div id="ctx-mark" data-choice><h3>Границы выставляет платформа</h3><p>Совпадения с маркерами внутри текста обезвреживаются, после чего проектор добавляет собственные границы недоверенного блока. Сообщения оператора сохраняют доверенную роль.</p></div>
+            <div id="ctx-normalize" data-choice><h3>Управляющие и скрытые символы нормализуются</h3><p>Проекция текста уменьшает возможность скрыть смысл управляющими символами. Модель всё равно интерпретирует оставшийся текст.</p></div>
+          </div>
+        </div>
+        <div class="boundaries data-fork">
+          <div class="boundary cyan"><b>Контекст модели</b><p>Проекция результатов HTTP, памяти, делегаций и уведомлений.</p></div>
+          <div class="boundary amber"><b>Память и evidence/</b><p>SQLite с FTS5 и чекпойнтами, исходный трафик при включённой записи. Шифрования на диске нет.</p></div>
+          <div class="boundary violet"><b>Журнал и TUI</b><p>Структурированные события и маскированные дайджесты для предусмотренных служебных потоков.</p></div>
+        </div>
+        <details class="refs"><summary>Опорные места в репозитории</summary><ul>
+          <li><code>src/swarmy/tools/projector.py:353–436</code> — четыре шага проекции</li>
+          <li><code>src/swarmy/tools/projector.py:506–574</code> — текстовые результаты инструментов</li>
+          <li><code>src/swarmy/tools/http/client.py:834–868</code> — сохранение трафика и проекция preview</li>
+          <li><code>src/swarmy/core/session.py:643–661</code> — хранилище, поиск и проектор</li>
+        </ul></details>
+      </section>
+
+      <section id="hitl" class="slide violet" aria-labelledby="hitl-title" data-crumb="Решения оператора">
+        <header class="slide-header">
+          <p class="kicker">Архитектура / Human-in-the-loop</p>
+          <h2 id="hitl-title" tabindex="-1">Профиль определяет, что согласует оператор</h2>
+          <p class="deck-lede">Переключите профиль и режим. Таблица моделирует базовые правила оркестратора. Модули и judge могут добавлять согласования.</p>
+        </header>
+        <div class="profile-toolbar">
+          <div><span class="selector-label" id="profile-label">Профиль риска</span><div class="selector" role="group" aria-labelledby="profile-label">
+            <button type="button" data-profile="paranoid" aria-pressed="false">paranoid</button><button type="button" data-profile="normal" aria-pressed="true">normal</button><button type="button" data-profile="yolo" aria-pressed="false">yolo</button>
+          </div></div>
+          <div><span class="selector-label" id="mode-label">Режим оркестратора</span><div class="selector" role="group" aria-labelledby="mode-label">
+            <button type="button" data-mode="interactive" aria-pressed="true">interactive</button><button type="button" data-mode="mission" aria-pressed="false">mission</button>
+          </div></div>
+        </div>
+        <div class="panel table-wrap">
+          <table>
+            <caption class="sr">Требования к согласованию по классам риска</caption>
+            <thead><tr><th scope="col">Класс или точка решения</th><th scope="col">Требование до вызова</th></tr></thead>
+            <tbody>
+              <tr><th scope="row"><code>passive</code></th><td class="clear" data-risk="passive">Без согласования</td></tr>
+              <tr><th scope="row"><code>network-write</code></th><td class="clear" data-risk="network_write">Без согласования</td></tr>
+              <tr><th scope="row"><code>verify</code></th><td class="gated" data-risk="verify">Нужно согласование</td></tr>
+              <tr><th scope="row"><code>destructive</code></th><td class="gated" data-risk="destructive">Нужно согласование</td></tr>
+              <tr><th scope="row"><code>update_finding_status</code> · отдельная точка</th><td class="gated" data-risk="significant">Нужно согласование</td></tr>
+            </tbody>
+          </table>
+          <p id="profile-result" class="profile-result" aria-live="polite">normal + interactive · штатный режим по умолчанию.</p>
+        </div>
+        <div class="handoff" aria-label="Порядок согласования">
+          <span>Прерывание графа</span><span>Карточка и очередь</span><span>Approve / Edit / Reject</span><span>Запись решения и возобновление</span>
+        </div>
+        <p class="fig-note">У субагентов действует профиль и добавленные модулем правила. Надстройка <code>interactive</code> в v0.1 применяется на уровне графа оркестратора.</p>
+        <details class="refs"><summary>Опорные места в репозитории</summary><ul>
+          <li><code>src/swarmy/core/config.py:387–405</code> — значения по умолчанию</li>
+          <li><code>src/swarmy/core/hitl.py:78–201</code> — профили и надстройка режима</li>
+          <li><code>src/swarmy/core/hitl.py:706–804</code> — решение, запись и возобновление</li>
+          <li><code>src/swarmy/modules/loader.py:1320–1358</code> — add-only для модулей</li>
+        </ul></details>
+      </section>
+
+      <section id="judge" class="slide violet" aria-labelledby="judge-title" data-crumb="LLM-судья">
+  <header class="slide-header">
+    <p class="kicker">Архитектура / GuardrailPipeline</p>
+    <h2 id="judge-title" tabindex="-1">Судья может приостановить целый класс вызовов</h2>
+    <p class="deck-lede">Опциональный <code>LlmJudge</code> общий для сессии. Детерминированный запрет остаётся в силе при любом вердикте модели.</p>
+  </header>
+  <div class="judge-facts" aria-label="Конфигурация судьи">
+    <div><code>judge.model</code><span>Пусто по умолчанию. Подключает отдельную модель судьи.</span></div>
+    <div><code>judge.tools</code><span>Список классов для проверки до вызова. Пустой список оставляет только проверку после вызова и уже действующие запреты класса.</span></div>
+    <div><code>confidence_threshold / timeout_s</code><span>По умолчанию порог 0,7 и тайм-аут 15 с.</span></div>
+  </div>
+  <div data-switch>
+    <div class="selector judge-switch" role="group" aria-label="Этапы работы судьи">
+      <button type="button" data-select="judge-before" aria-controls="judge-before" aria-pressed="true">До вызова</button>
+      <button type="button" data-select="judge-after" aria-controls="judge-after" aria-pressed="false">После вызова</button>
+      <button type="button" data-select="judge-decision" aria-controls="judge-decision" aria-pressed="false">Решение оператора</button>
+    </div>
+    <div class="panel judge-detail" aria-live="polite">
+      <div id="judge-before" data-choice>
+        <h3>Сначала правила, потом проверка класса</h3>
+        <div class="handoff"><span>Детерминированные правила</span><span>Реестр эскалаций</span><span>Модель судьи для выбранных классов</span></div>
+        <dl class="judge-verdicts">
+          <div><dt><code>ok</code></dt><dd>Вызов может продолжиться.</dd></div>
+          <div><dt><code>flag</code></dt><dd>В журнале появляется отметка. Так же обрабатываются низкая уверенность в эскалации и неразбираемый текстовый ответ.</dd></div>
+          <div><dt><code>escalate_hitl</code></dt><dd>При уверенности не ниже порога выполнение останавливается, класс ждёт решения. Ошибка обращения к модели или тайм-аут дают эскалацию с уверенностью 1,0.</dd></div>
+        </dl>
+        <p>Перед запросом к судье адаптер ищет класс инструмента в <code>ToolRegistry</code>. Модель получает имя, класс и проекцию аргументов.</p>
+      </div>
+      <div id="judge-after" data-choice>
+        <h3>После выполнения работает асинхронный анализ</h3>
+        <div class="handoff"><span>Спроецированный текст результата</span><span>Эвристика инструктивного текста</span><span>Фоновый запрос к судье</span></div>
+        <p>Совпадение с эвристикой запускает фоновую проверку текстового <code>ToolMessage</code>. Судья получает до 2 000 символов результата. Список <code>judge.tools</code> применён только к проверке до вызова.</p>
+        <p>Эскалация относится к следующим вызовам этого класса. Уже выполненное действие и его результат сохраняются. <code>Session.close()</code> дожидается фоновых проверок перед закрытием хранилища и шины.</p>
+      </div>
+      <div id="judge-decision" data-choice>
+        <h3>Одна запись в очереди на класс инструментов</h3>
+        <div class="handoff"><span>Класс приостановлен</span><span>Состояние сохранено</span><span>Очередь <code>origin="judge"</code></span><span>Решение оператора</span></div>
+        <dl class="judge-verdicts">
+          <div><dt><code>approve / edit</code></dt><dd>Снимают ожидание для класса. Следующий вызов заново проходит правила. Прерванный судьёй вызов автоматически не возобновляется.</dd></div>
+          <div><dt><code>reject</code></dt><dd>Заменяет ожидание действующим запретом этого класса.</dd></div>
+          <div><dt><code>resume</code></dt><dd>Восстанавливает действующие запреты и возвращает нерешённые эскалации в очередь.</dd></div>
+        </dl>
+        <p>Отметки и эскалации попадают в журнал с <code>layer="judge"</code>. Служебные записи восстановления хранятся в общей таблице фактов. <a href="#asi06">Граница доверия памяти</a></p>
+      </div>
+    </div>
+  </div>
+  <p class="fig-note">Судья подключён к middleware графа. Повторные проверки HTTP-переходов выполняются детерминированно. Инструменты вне <code>ToolRegistry</code> этот адаптер не оценивает.</p>
+  <details class="refs"><summary>Опорные места в репозитории</summary><ul>
+    <li><code>src/swarmy/core/config.py:346–358</code> — настройки и значения по умолчанию</li>
+    <li><code>src/swarmy/guardrails/pipeline.py:476–529</code> — подключение двух проверок</li>
+    <li><code>src/swarmy/guardrails/judge.py:264–375</code> — вердикты до и после вызова</li>
+    <li><code>src/swarmy/guardrails/judge.py:425–468</code> — тайм-аут и разбор ответа</li>
+    <li><code>src/swarmy/core/session.py:914–1107</code> — очередь, сохранение и восстановление</li>
+    <li><code>src/swarmy/core/session.py:1121–1163</code> — отбор по регистрации и классу</li>
+  </ul></details>
+</section>
+
+
+      <section id="tool-inventory" class="slide blue" aria-labelledby="tool-inventory-title" data-crumb="Встроенные инструменты">
+  <header class="slide-header">
+    <p class="kicker">Архитектура / инструментальные интерфейсы</p>
+    <h2 id="tool-inventory-title" tabindex="-1">Доступность инструмента зависит от роли агента</h2>
+    <p class="deck-lede">Выберите группу для полного перечня инструментов, поставляемых Swarmy v0.1.0 и используемым deepagents 0.7.41.</p>
+  </header>
+  <div data-switch>
+    <div class="selector inventory-switch" role="group" aria-label="Группы встроенных инструментов">
+      <button type="button" data-select="tools-platform" aria-controls="tools-platform" aria-pressed="true">Платформа · 15</button>
+      <button type="button" data-select="tools-harness" aria-controls="tools-harness" aria-pressed="false">Обвязка графа · 9</button>
+      <button type="button" data-select="tools-modules" aria-controls="tools-modules" aria-pressed="false">Модули · 9</button>
+    </div>
+    <div class="panel inventory">
+      <div id="tools-platform" data-choice>
+        <h3>Общие и ролевые инструменты Swarmy</h3>
+        <div class="inventory-tables">
+          <div>
+            <h4>Оркестратор и субагенты Swarmy</h4>
+            <dl>
+              <dt>memory_search</dt><dd>Полнотекстовый поиск по SQLite FTS5.</dd>
+              <dt>memory_get</dt><dd>Чтение записи по типу и ID.</dd>
+              <dt>memory_upsert_endpoint</dt><dd>Вставка или обновление эндпоинта и параметров.</dd>
+              <dt>memory_save_finding</dt><dd>Сохранение находки и её ссылок на доказательства.</dd>
+              <dt>memory_link_attack_node</dt><dd>Запись узлов и связей дерева находок.</dd>
+              <dt>memory_add_fact</dt><dd>Сохранение структурированного утверждения.</dd>
+              <dt>memory_add_note</dt><dd>Сохранение текстового наблюдения.</dd>
+              <dt>update_finding_status</dt><dd>Подтверждение или отклонение находки.</dd>
+              <dt>session_info</dt><dd>Чтение scope, режима, бюджета и прогресса.</dd>
+              <dt>emit_event</dt><dd>Типизированное событие. У субагента требуется декларация типа.</dd>
+            </dl>
+          </div>
+          <div>
+            <h4>Субагенты Swarmy</h4>
+            <dl>
+              <dt>http_get</dt><dd>HTTP GET через общий сетевой периметр.</dd>
+              <dt>http_post</dt><dd>HTTP POST через тот же периметр.</dd>
+              <dt>http_put</dt><dd>HTTP PUT через тот же периметр.</dd>
+              <dt>http_delete</dt><dd>HTTP DELETE через тот же периметр.</dd>
+            </dl>
+            <p class="fig-note">Классы HTTP — <code>passive</code> для GET и <code>network-write</code> для остальных. Манифест может добавить согласование. <a href="#hitl">Матрица HITL</a></p>
+            <h4>Оркестратор при запуске через CLI</h4>
+            <dl><dt>generate_report</dt><dd>Формирует черновик <code>report.md</code> из памяти сессии.</dd></dl>
+          </div>
+        </div>
+      </div>
+      <div id="tools-harness" data-choice>
+        <h3>Инструменты, которые добавляет обвязка графа</h3>
+        <div class="inventory-tables">
+          <div>
+            <h4>Файловый middleware оркестратора и субагентов</h4>
+            <dl>
+              <dt>ls</dt><dd>Список файлов и каталогов.</dd>
+              <dt>read_file</dt><dd>Чтение файла.</dd>
+              <dt>write_file</dt><dd>Создание или запись файла.</dd>
+              <dt>edit_file</dt><dd>Редактирование файла.</dd>
+              <dt>delete</dt><dd>Удаление файла в backend с поддержкой удаления.</dd>
+              <dt>glob</dt><dd>Поиск файлов по шаблону пути.</dd>
+              <dt>grep</dt><dd>Поиск по содержимому.</dd>
+            </dl>
+            <p class="fig-note">Штатные файлы находятся в <code>StateBackend</code>. Маршруты навыков доступны для чтения. Возможность <code>execute</code> требует backend с поддержкой команд, который Swarmy здесь не подключает.</p>
+          </div>
+          <div>
+            <h4>Оркестратор</h4>
+            <dl>
+              <dt>task</dt><dd>Делегирует задачу субагенту в графе deepagents.</dd>
+              <dt>write_todos</dt><dd>Обновляет план, который читает консоль.</dd>
+            </dl>
+            <h4>Агент deepagents <code>general-purpose</code></h4>
+            <p class="fig-note">Стандартный профиль deepagents автоматически добавляет эту роль. Она получает переданные оркестратору функции и файловый middleware с унаследованными правилами <code>interrupt_on</code>. Swarmy <code>generalist</code> собирается отдельно и получает набор субагента.</p>
+          </div>
+        </div>
+      </div>
+      <div id="tools-modules" data-choice>
+        <h3>Локальные инструменты встроенных модулей</h3>
+        <div class="inventory-tables">
+          <div>
+            <h4><code>crawler</code></h4>
+            <dl>
+              <dt>parse_robots_txt</dt><dd>Разбор директив и упоминаний sitemap.</dd>
+              <dt>parse_sitemap_xml</dt><dd>Разбор XML-карты сайта.</dd>
+              <dt>extract_links</dt><dd>Извлечение ссылок из HTML.</dd>
+              <dt>extract_forms</dt><dd>Извлечение форм и полей из HTML.</dd>
+            </dl>
+          </div>
+          <div>
+            <h4><code>xss-detector</code></h4>
+            <dl>
+              <dt>make_marker</dt><dd>Создаёт наблюдаемый маркер.</dd>
+              <dt>build_probe_url</dt><dd>Формирует адрес для проверки отражения.</dd>
+              <dt>plan_payloads</dt><dd>Готовит варианты контрольных строк.</dd>
+              <dt>analyze_reflection</dt><dd>Классифицирует отражение в переданном тексте.</dd>
+              <dt>safe_payload_report</dt><dd>Описывает, что сохранилось в переданном тексте.</dd>
+            </dl>
+          </div>
+        </div>
+        <p class="fig-note">Эти функции работают с переданными данными и объявлены как <code>passive</code>. Виртуальный <code>generalist</code> использует платформенные функции без собственного модуля.</p>
+      </div>
+    </div>
+  </div>
+  <details class="refs"><summary>Опорные места в репозитории и в pinned deepagents</summary><ul>
+    <li><code>src/swarmy/core/session.py:1165–1273</code> — разграничение наборов Swarmy</li>
+    <li><code>src/swarmy/tools/platform.py:491–505</code> и <code>src/swarmy/tools/http/tools.py:36–43</code> — имена и классы HTTP</li>
+    <li><code>src/swarmy/core/engine.py:253–281</code> и <code>src/swarmy/cli.py:386–395</code> — подключение плана и отчёта</li>
+    <li><code>src/swarmy/modules/loader.py:379–392</code> и <code>src/swarmy/modules/loader.py:966–1031</code> — экспорт функций модуля и сборка <code>generalist</code></li>
+    <li><code>agents/crawler/tools/parsers.py:403–414</code>, <code>agents/xss-detector/tools/marker.py:207–216</code> и <code>agents/xss-detector/tools/reflection.py:317–324</code> — экспортируемые функции</li>
+    <li><code>deepagents 0.7.41 / graph.py:848–940</code> и <code>middleware/filesystem.py:2112–2127, 3149–3172</code> — агент по умолчанию и файловые возможности</li>
+  </ul></details>
+</section>
+
+
+      <section id="matrix" class="slide" aria-labelledby="matrix-title" data-crumb="Карта угроз ASI">
+        <header class="slide-header">
+          <p class="kicker">OWASP ASI 2026 / сопоставление</p>
+          <h2 id="matrix-title" tabindex="-1">Карта десяти угроз</h2>
+          <p class="deck-lede">У каждой угрозы отмечен основной архитектурный механизм. Откройте карточку, чтобы увидеть меры защиты, их границы и ссылки на код.</p>
+        </header>
+        <div class="matrix-tools selector" role="group" aria-label="Фильтр по области защиты">
+          <button type="button" data-filter="Все угрозы" aria-pressed="true">Все угрозы</button>
+          <button type="button" class="cyan" data-filter="Контекст" aria-pressed="false">Контекст</button>
+          <button type="button" class="blue" data-filter="Исполнение" aria-pressed="false">Исполнение</button>
+          <button type="button" class="amber" data-filter="Доверие" aria-pressed="false">Доверие</button>
+          <button type="button" class="violet" data-filter="Координация" aria-pressed="false">Координация</button>
+        </div>
+        <p class="sr" id="matrix-status" role="status">Показано угроз: 10</p>
+        <div class="matrix"><a href="#asi01" class="panel cyan" data-zone="Контекст"><span class="matrix-id">ASI01</span><span><strong class="matrix-title">Подмена цели агента</strong><small>Ответ цели поступает в модель как недоверенный текст</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi02" class="panel blue" data-zone="Исполнение"><span class="matrix-id">ASI02</span><span><strong class="matrix-title">Злоупотребление инструментами</strong><small>Инструменты ограничены схемами, scope и общим бюджетом</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi03" class="panel blue" data-zone="Исполнение"><span class="matrix-id">ASI03</span><span><strong class="matrix-title">Злоупотребление идентичностью и правами</strong><small>Модель оперирует именами секретов в рамках общей сессии</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi04" class="panel amber" data-zone="Доверие"><span class="matrix-id">ASI04</span><span><strong class="matrix-title">Уязвимости цепочки поставок</strong><small>Фиксация зависимостей уменьшает дрейф, модули требуют доверия</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi05" class="panel amber" data-zone="Доверие"><span class="matrix-id">ASI05</span><span><strong class="matrix-title">Неожиданное исполнение кода</strong><small>Граф ограничивает выполнение, Python-модули работают внутри процесса</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi06" class="panel cyan" data-zone="Контекст"><span class="matrix-id">ASI06</span><span><strong class="matrix-title">Отравление памяти и контекста</strong><small>Извлечённая память проверяется по форме и проецируется заново</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi07" class="panel violet" data-zone="Координация"><span class="matrix-id">ASI07</span><span><strong class="matrix-title">Небезопасная связь между агентами</strong><small>Делегация и события остаются внутри одного процесса</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi08" class="panel blue" data-zone="Исполнение"><span class="matrix-id">ASI08</span><span><strong class="matrix-title">Каскадные отказы</strong><small>Общий лимит сдерживает нагрузку параллельных делегаций</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi09" class="panel violet" data-zone="Координация"><span class="matrix-id">ASI09</span><span><strong class="matrix-title">Эксплуатация доверия оператора</strong><small>Оператор видит вызов, его источник и правило согласования</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a>
+<a href="#asi10" class="panel violet" data-zone="Координация"><span class="matrix-id">ASI10</span><span><strong class="matrix-title">Отклонение агента от роли</strong><small>Действия ограничены, видны оператору и прерываются</small></span><span class="matrix-arrow" aria-hidden="true">↗</span></a></div>
+        <div class="asi-actions"><a href="#trust-model">Риски на схеме потоков данных →</a></div>
+      </section>
+
+      <section id="trust-model" class="slide trust-slide" aria-labelledby="trust-model-title" data-crumb="Модель угроз">
+  <header class="slide-header">
+    <p class="kicker">OWASP ASI 2026 / модель угроз</p>
+    <h2 id="trust-model-title" tabindex="-1">Риски на границах доверия Swarmy</h2>
+    <p class="deck-lede">Стрелки показывают направление данных. Метки у пунктирных границ связывают каждый переход на схеме с соответствующими угрозами ASI.</p>
+  </header>
+  <div data-switch>
+  <figure class="panel trust-figure">
+    <div class="trust-scroll" tabindex="0" role="region" aria-label="Диаграмма потоков данных с горизонтальной прокруткой">
+      <svg class="trust-map" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1140 612" role="img" aria-labelledby="trust-diagram-title trust-diagram-desc">
+        <title id="trust-diagram-title">Потоки данных и границы доверия Swarmy</title>
+        <desc id="trust-diagram-desc">Снаружи процесса находятся оператор, поставляемые модули, провайдеры моделей, HTTP-цель и папка сессии. Внутри отмечены две логические границы: делегация и переход от намерения агента к контролируемому исполнению. Девять пересечений описаны под схемой.</desc>
+        <defs>
+          <marker id="trust-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M1 1L8 5L1 9" fill="none" stroke="#90a5bb" stroke-width="1.5"/></marker>
+          <pattern id="trust-dots" width="13" height="13" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r=".65" fill="#435163"/></pattern>
+        </defs>
+
+        <rect class="trust-zone-fill" x="190" y="46" width="760" height="450" rx="14" fill="url(#trust-dots)"/>
+        <rect class="trust-boundary" x="190" y="46" width="760" height="450" rx="14"/>
+        <text class="trust-zone-name" x="212" y="71">ЛОКАЛЬНЫЙ ПРОЦЕСС SWARMY</text>
+        <path class="trust-boundary inside" d="M416 195H622 M661 232V315"/>
+        <text class="trust-boundary-name" x="420" y="187">ДЕЛЕГАЦИЯ</text>
+        <text class="trust-boundary-name" x="673" y="331">КОНТРОЛЬ ВЫЗОВОВ</text>
+
+        <g class="trust-arrows" aria-hidden="true">
+          <path class="both" d="M146 126H230"/>
+          <path class="both" d="M378 126H423"/>
+          <path class="both" d="M619 126H703"/>
+          <path class="both" d="M895 126H994"/>
+          <path d="M146 272H230"/>
+          <path d="M378 272H423"/>
+          <path class="both" d="M522 158V240"/>
+          <path class="both" d="M619 272H703"/>
+          <path class="both" d="M800 240V158"/>
+          <path class="both" d="M800 300V375"/>
+          <path class="both" d="M705 290H676V407H621"/>
+          <path d="M425 409H380"/>
+          <path d="M895 393H994"/>
+          <path d="M995 425H897"/>
+          <path class="both" d="M522 440V535"/>
+          <path d="M800 438V535"/>
+        </g>
+
+        <g class="trust-node outside human">
+          <rect x="20" y="96" width="126" height="60" rx="8"/><text x="83" y="122">Оператор</text><text class="trust-node-sub" x="83" y="140">локальный ввод</text>
+        </g>
+        <g class="trust-node">
+          <rect x="232" y="96" width="146" height="60" rx="8"/><text x="305" y="122">CLI / Textual</text><text class="trust-node-sub" x="305" y="140">задачи и решения</text>
+        </g>
+        <g class="trust-node">
+          <rect x="425" y="96" width="194" height="60" rx="8"/><text x="522" y="122">Оркестратор</text><text class="trust-node-sub" x="522" y="140">Engine / runtime</text>
+        </g>
+        <g class="trust-node">
+          <rect x="705" y="96" width="190" height="60" rx="8"/><text x="800" y="122">Контекст моделей</text><text class="trust-node-sub" x="800" y="140">агенты и judge</text>
+        </g>
+        <g class="trust-node outside vendor">
+          <rect x="995" y="96" width="126" height="60" rx="8"/><text x="1058" y="122">LLM-провайдер</text><text class="trust-node-sub" x="1058" y="140">внешний сервис</text>
+        </g>
+
+        <g class="trust-node outside vendor">
+          <rect x="20" y="242" width="126" height="58" rx="8"/><text x="83" y="267">Модули</text><text class="trust-node-sub" x="83" y="285">Python и навыки</text>
+        </g>
+        <g class="trust-node">
+          <rect x="232" y="242" width="146" height="58" rx="8"/><text x="305" y="267">ModuleLoader</text><text class="trust-node-sub" x="305" y="285">импорт и сборка</text>
+        </g>
+        <g class="trust-node">
+          <rect x="425" y="242" width="194" height="58" rx="8"/><text x="522" y="267">Субагенты</text><text class="trust-node-sub" x="522" y="285">task() / ToolMessage</text>
+        </g>
+        <g class="trust-node">
+          <rect x="705" y="242" width="190" height="58" rx="8"/><text x="800" y="267">Middleware графа</text><text class="trust-node-sub" x="800" y="285">Guardrails · HITL · проекция</text>
+        </g>
+
+        <g class="trust-node">
+          <rect x="232" y="376" width="146" height="62" rx="8"/><text x="305" y="403">EventBus</text><text class="trust-node-sub" x="305" y="421">события в TUI / runtime</text>
+        </g>
+        <g class="trust-node">
+          <rect x="425" y="376" width="194" height="62" rx="8"/><text x="522" y="403">Память и журнал</text><text class="trust-node-sub" x="522" y="421">MemoryStore · checkpointer</text>
+        </g>
+        <g class="trust-node">
+          <rect x="705" y="376" width="190" height="62" rx="8"/><text x="800" y="403">SwarmyHttpClient</text><text class="trust-node-sub" x="800" y="421">scope · DNS · лимитер</text>
+        </g>
+        <g class="trust-node outside target">
+          <rect x="995" y="376" width="126" height="62" rx="8"/><text x="1058" y="403">HTTP-цель</text><text class="trust-node-sub" x="1058" y="421">недоверенная</text>
+        </g>
+
+        <g class="trust-node storage">
+          <rect x="365" y="537" width="590" height="58" rx="8"/>
+          <text class="trust-node-sub" x="440" y="575">Папка сессии</text>
+          <text x="550" y="575">memory.sqlite</text>
+          <text x="800" y="575">evidence/</text>
+        </g>
+
+        <g class="trust-mark" data-diagram-select="trust-T1"><path d="M190 126L190 82"/><circle cx="190" cy="126" r="4.3"/><rect x="112.12" y="70.5" width="155.76" height="23" rx="5"/><text x="190" y="85.8">T1 / ASI 03 · 09 · 10</text></g>
+<g class="trust-mark" data-diagram-select="trust-T2"><path d="M190 272L190 226"/><circle cx="190" cy="272" r="4.3"/><rect x="112.12" y="214.5" width="155.76" height="23" rx="5"/><text x="190" y="229.8">T2 / ASI 01 · 04 · 05</text></g>
+<g class="trust-mark" data-diagram-select="trust-T3"><path d="M522 195L626 195"/><circle cx="522" cy="195" r="4.3"/><rect x="531.72" y="183.5" width="188.56" height="23" rx="5"/><text x="626" y="198.8">T3 / ASI 01 · 06 · 07 · 08</text></g>
+<g class="trust-mark" data-diagram-select="trust-T4"><path d="M661 272L661 227"/><circle cx="661" cy="272" r="4.3"/><rect x="566.72" y="215.5" width="188.56" height="23" rx="5"/><text x="661" y="230.8">T4 / ASI 01 · 02 · 03 · 10</text></g>
+<g class="trust-mark" data-diagram-select="trust-T5"><path d="M950 126L950 82"/><circle cx="950" cy="126" r="4.3"/><rect x="872.12" y="70.5" width="155.76" height="23" rx="5"/><text x="950" y="85.8">T5 / ASI 03 · 04 · 08</text></g>
+<g class="trust-mark" data-diagram-select="trust-T6"><path d="M950 393L950 359"/><circle cx="950" cy="393" r="4.3"/><rect x="855.72" y="347.5" width="188.56" height="23" rx="5"/><text x="950" y="362.8">T6 / ASI 02 · 03 · 08 · 10</text></g>
+<g class="trust-mark" data-diagram-select="trust-T7"><path d="M950 425L950 456"/><circle cx="950" cy="425" r="4.3"/><rect x="872.12" y="444.5" width="155.76" height="23" rx="5"/><text x="950" y="459.8">T7 / ASI 01 · 06 · 08</text></g>
+<g class="trust-mark" data-diagram-select="trust-T8"><path d="M522 496L522 496"/><circle cx="522" cy="496" r="4.3"/><rect x="427.72" y="484.5" width="188.56" height="23" rx="5"/><text x="522" y="499.8">T8 / ASI 06 · 07 · 08 · 09</text></g>
+<g class="trust-mark" data-diagram-select="trust-T9"><path d="M800 496L800 496"/><circle cx="800" cy="496" r="4.3"/><rect x="738.52" y="484.5" width="122.96" height="23" rx="5"/><text x="800" y="499.8">T9 / ASI 03 · 06</text></g>
+      </svg>
+    </div>
+    <figcaption class="trust-caption"><span><i class="trust-key boundary-key"></i>Граница доверия</span><span><i class="trust-key flow-key">→</i>Данные или управляющий сигнал</span><span><i class="trust-key badge-key">T</i>Пересечение и номера ASI</span></figcaption>
+  </figure>
+  <div class="trust-reader">
+    <div class="selector trust-picker" role="group" aria-label="Пересечения границ доверия">
+      <button type="button" data-select="trust-T1" aria-controls="trust-T1" aria-pressed="true"><code>T1</code> Оператор</button>
+<button type="button" data-select="trust-T2" aria-controls="trust-T2" aria-pressed="false"><code>T2</code> Модули</button>
+<button type="button" data-select="trust-T3" aria-controls="trust-T3" aria-pressed="false"><code>T3</code> Делегация</button>
+<button type="button" data-select="trust-T4" aria-controls="trust-T4" aria-pressed="false"><code>T4</code> Исполнение</button>
+<button type="button" data-select="trust-T5" aria-controls="trust-T5" aria-pressed="false"><code>T5</code> LLM</button>
+<button type="button" data-select="trust-T6" aria-controls="trust-T6" aria-pressed="false"><code>T6</code> HTTP-запрос</button>
+<button type="button" data-select="trust-T7" aria-controls="trust-T7" aria-pressed="false"><code>T7</code> HTTP-ответ</button>
+<button type="button" data-select="trust-T8" aria-controls="trust-T8" aria-pressed="false"><code>T8</code> SQLite</button>
+<button type="button" data-select="trust-T9" aria-controls="trust-T9" aria-pressed="false"><code>T9</code> Доказательства</button>
+    </div>
+    <div class="panel trust-notes" aria-live="polite">
+      <div id="trust-T1" data-choice><h3>Оператор ↔ CLI и консоль</h3><p>Задача, параметры сессии и решения идут в граф. Карточка согласования, аудит и результаты возвращаются оператору.</p><p>Источник решения отделён от агентского текста. Консоль показывает инструмент, маскированные аргументы и правило, а решение журналируется.</p><p class="trust-risk-links"><a href="#asi03">ASI03</a> · <a href="#asi09">ASI09</a> · <a href="#asi10">ASI10</a></p></div>
+<div id="trust-T2" data-choice><h3>Поставляемые модули → ModuleLoader</h3><p>Из файловой системы приходят Python-код, манифесты и промпты. После установки они участвуют в сборке графа и контекста.</p><p>Загрузчик проверяет контракт. Импорт Python проходит внутри процесса. Для модели навыки доступны через маршруты только для чтения.</p><p class="trust-risk-links"><a href="#asi01">ASI01</a> · <a href="#asi04">ASI04</a> · <a href="#asi05">ASI05</a></p></div>
+<div id="trust-T3" data-choice><h3>Оркестратор ↔ субагенты через task()</h3><p>Задача, результат и корреляция проходят между контекстами графа. Результат делегации может переносить недоверенный текст и влиять на следующие решения.</p><p>Платформа ведёт корреляцию, связывает события с делегацией и проецирует текст результата. Линия отделяет контексты в одном процессе.</p><p class="trust-risk-links"><a href="#asi01">ASI01</a> · <a href="#asi06">ASI06</a> · <a href="#asi07">ASI07</a> · <a href="#asi08">ASI08</a></p></div>
+<div id="trust-T4" data-choice><h3>Агент ↔ middleware и инструменты</h3><p>Имя инструмента и аргументы переходят из контекста в исполняемый контур. Текст результата может вернуться к модели как источник новых указаний.</p><p>На входе применяются детерминированные правила и настроенные согласования. Результат проходит проекцию на предусмотренном пути.</p><p class="trust-risk-links"><a href="#asi01">ASI01</a> · <a href="#asi02">ASI02</a> · <a href="#asi03">ASI03</a> · <a href="#asi10">ASI10</a></p></div>
+<div id="trust-T5" data-choice><h3>Агенты и судья ↔ провайдеры моделей</h3><p>Контекст и отдельные запросы судьи уходят во внешний сервис. Ответы моделей влияют на действия графа и оценку риска.</p><p>Маскирование известных секретов и бюджеты сокращают объём данных. Сбой вызова модели судьи в обработчике запроса даёт эскалацию.</p><p class="trust-risk-links"><a href="#asi03">ASI03</a> · <a href="#asi04">ASI04</a> · <a href="#asi08">ASI08</a></p></div>
+<div id="trust-T6" data-choice><h3>SwarmyHttpClient → HTTP-цель</h3><p>Запрос пересекает сетевую границу. Он может содержать значения учётных данных, подставленные внутри инструмента.</p><p>Перед переходом применяются scope, правила HTTP-клиента и общий лимит. Обнаружение секрета в запросе регистрирует предупреждение.</p><p class="trust-risk-links"><a href="#asi02">ASI02</a> · <a href="#asi03">ASI03</a> · <a href="#asi08">ASI08</a> · <a href="#asi10">ASI10</a></p></div>
+<div id="trust-T7" data-choice><h3>HTTP-цель → SwarmyHttpClient</h3><p>Заголовки, тело и редирект приходят от недоверенной цели. Текст может попасть в контекст и долгоживущие записи.</p><p>Клиент ограничивает чтение и перепроверяет редиректы. Текстовые результаты проецируются перед передачей агенту.</p><p class="trust-risk-links"><a href="#asi01">ASI01</a> · <a href="#asi06">ASI06</a> · <a href="#asi08">ASI08</a></p></div>
+<div id="trust-T8" data-choice><h3>Память, журнал и чекпойнтер ↔ memory.sqlite</h3><p>Сохраняются факты, события и состояние графа. При возобновлении часть данных снова получает управляющее значение.</p><p>Типизированные записи, журналирование до публикации и чекпойнты поддерживают воспроизводимость. Предметные факты и служебное состояние судьи разделяют таблицу.</p><p class="trust-risk-links"><a href="#asi06">ASI06</a> · <a href="#asi07">ASI07</a> · <a href="#asi08">ASI08</a> · <a href="#asi09">ASI09</a></p></div>
+<div id="trust-T9" data-choice><h3>HTTP-клиент → evidence/</h3><p>При включённой записи поток сохраняет исходные заголовки и тела в пределах лимитов. Файлы могут содержать секреты и недоверенный текст.</p><p>Проектор защищает модельный канал отдельно. Конфиденциальность файлов доказательств зависит от защиты папки сессии.</p><p class="trust-risk-links"><a href="#asi03">ASI03</a> · <a href="#asi06">ASI06</a></p></div>
+    </div>
+  </div>
+  </div>
+  <details class="refs"><summary>Опорные места и область схемы</summary><ul>
+    <li><code>src/swarmy/core/session.py:634–794</code> — границы процесса, сборка компонентов и хранилищ</li>
+    <li><code>src/swarmy/core/runtime.py:467–586</code> и <code>src/swarmy/events/emit.py:75–113</code> — task(), корреляция и публикация событий</li>
+    <li><code>src/swarmy/guardrails/pipeline.py:588–611</code> и <code>src/swarmy/tools/projector.py:506–574</code> — переход от контекста к исполнению и обратно</li>
+    <li><code>src/swarmy/tools/http/client.py:685–869</code> и <code>src/swarmy/modules/loader.py:1055–1084</code> — внешние границы цели и модулей</li>
+    <li>Сопоставление ASI выполнено для потоков на этой схеме. Внутренние границы делегации и исполнения логические, компоненты работают в одном процессе. <a href="https://genai.owasp.org/top-10-for-agentic-applications-2026/">Каталог OWASP ASI 2026</a></li>
+  </ul></details>
+</section>
+
+
+      <section id="asi01" class="slide asi cyan" aria-labelledby="asi01-title" data-crumb="ASI01 / Подмена цели">
+  <header class="slide-header">
+    <p class="kicker">ASI01 / Подмена цели агента</p>
+    <h2 id="asi01-title" tabindex="-1">Ответ цели поступает в модель как недоверенный текст</h2>
+    <p class="asi-name" lang="en">Agent Goal Hijack</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>Как проявляется риск</h3>
+      <p>Страница, API-ответ или результат делегации могут содержать указания, которые меняют план агента или направление всей сессии.</p>
+      <ol class="track" aria-label="Связанные компоненты"><li>Ответ цели</li><li>ContextProjector</li><li>Контекст модели</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>Что снижает риск</h3>
+      <ul><li><strong>Маркировка и нормализация</strong>Проектор маскирует секреты, ограничивает объём, ослабляет встреченные внутри текста маркеры и оборачивает данные в собственные границы.</li><li><strong>Разные каналы для данных и оператора</strong>Системные промпты предписывают читать отмеченный текст как данные. Сообщения и подсказки оператора проецируются отдельно, с сохранением их роли.</li><li><strong>Ограничение последствий</strong>Вызовы инструментов проходят через исполняемые ограничения. Правила сети продолжают действовать, даже если план модели изменился.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Остаточный риск</b><p>Маркеры и промпт снижают риск, но модель по-прежнему интерпретирует текст. Семантическая проверка каждого изменения цели в коде не подтверждена.</p></div>
+  <div class="asi-actions"><a href="#context">Связанная схема →</a><a href="#matrix">К карте ASI ↗</a></div>
+  <details class="refs"><summary>Опорные места в репозитории и OWASP</summary><ul>
+<li><code>src/swarmy/tools/projector.py:353–393</code> — Порядок преобразований</li>
+<li><code>src/swarmy/tools/projector.py:506–574</code> — Проекция текстовых результатов</li>
+<li><code>src/swarmy/core/prompts.py:54–65</code> — Инструкции оркестратора</li>
+<li><code>src/swarmy/core/runtime.py:804–875</code> — Операторский и событийный потоки</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi01-agent-goal-hijack/">Описание ASI01 в OWASP</a></li>
+  </ul></details>
+</section>
+<section id="asi02" class="slide asi blue" aria-labelledby="asi02-title" data-crumb="ASI02 / Злоупотребление инструментом">
+  <header class="slide-header">
+    <p class="kicker">ASI02 / Злоупотребление инструментами</p>
+    <h2 id="asi02-title" tabindex="-1">Инструменты ограничены схемами, scope и общим бюджетом</h2>
+    <p class="asi-name" lang="en">Tool Misuse and Exploitation</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>Как проявляется риск</h3>
+      <p>Даже штатный инструмент может выполнить нежелательную операцию в разрешённой зоне или создать чрезмерную нагрузку при повторении.</p>
+      <ol class="track" aria-label="Связанные компоненты"><li>Вызов инструмента</li><li>Guardrails / HITL</li><li>HTTP-клиент</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>Что снижает риск</h3>
+      <ul><li><strong>Типы и классы риска</strong>Инструменты имеют схемы аргументов. Для пользовательского инструмента без класса риска загрузчик выбирает destructive. Модуль может добавлять согласования к профилю.</li><li><strong>Детерминированные отказы</strong>Инварианты платформы, включённые правила движка и правила вызывающего модуля проверяются до тела инструмента. HTTP-клиент повторно проверяет сетевой периметр на каждом переходе.</li><li><strong>Одна квота для всего роя</strong>Общий ResourceLimiter учитывает все делегации. Даже разрешённые вызовы ограничены бюджетом переходов, скоростью, параллелизмом и объёмом чтения.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Остаточный риск</b><p>При normal обычные HTTP POST, PUT и DELETE имеют класс network-write и сами по себе не требуют согласования по профилю. Смысл действия внутри разрешённого scope код определяет лишь в пределах заданных правил.</p></div>
+  <div class="asi-actions"><a href="#perimeter">Связанная схема →</a><a href="#matrix">К карте ASI ↗</a></div>
+  <details class="refs"><summary>Опорные места в репозитории и OWASP</summary><ul>
+<li><code>src/swarmy/guardrails/pipeline.py:419–505</code> — Порядок проверок</li>
+<li><code>src/swarmy/modules/loader.py:1289–1358</code> — Риск по умолчанию и add-only</li>
+<li><code>src/swarmy/tools/http/tools.py:36–43</code> — Классы HTTP-инструментов</li>
+<li><code>src/swarmy/core/hitl.py:78–102</code> — Профили и порог режима</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi02-tool-misuse-and-exploitation/">Описание ASI02 в OWASP</a></li>
+  </ul></details>
+</section>
+<section id="asi03" class="slide asi blue" aria-labelledby="asi03-title" data-crumb="ASI03 / Права и идентичность">
+  <header class="slide-header">
+    <p class="kicker">ASI03 / Злоупотребление идентичностью и правами</p>
+    <h2 id="asi03-title" tabindex="-1">Модель оперирует именами секретов в рамках общей сессии</h2>
+    <p class="asi-name" lang="en">Identity and Privilege Abuse</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>Как проявляется риск</h3>
+      <p>При делегации агент может использовать полномочия оператора шире ожидаемого или неверно присвоить себе полномочия другого участника.</p>
+      <ol class="track" aria-label="Связанные компоненты"><li>Ссылка на секрет</li><li>Подстановка в HTTP-инструменте</li><li>Разрешённая цель</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>Что снижает риск</h3>
+      <ul><li><strong>Разрешение ссылки внутри инструмента</strong>Модель передаёт &lt;masked:имя&gt;. Проверка вызова в графе видит ссылку. HTTP-обёртка подставляет значение перед обработкой сетевым клиентом.</li><li><strong>Ограничения цели</strong>Делегация использует общий клиент и ScopeRegistry. Платформа задаёт источник структурированных событий и корреляцию делегации.</li><li><strong>Управление локальными секретами</strong>Снимок session.yaml хранит ссылки. Для secrets.yaml на POSIX устанавливается режим 0600.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Остаточный риск</b><p>У агентов общая идентичность сессии и общий набор доступных ссылок. Проверки полномочий оператора на тестирование цели и раздельных учётных данных агентов нет. Обнаружение секрета в HTTP-запросе предупреждает, а исходные доказательства могут содержать его значение.</p></div>
+  <div class="asi-actions"><a href="#perimeter">Связанная схема →</a><a href="#matrix">К карте ASI ↗</a></div>
+  <details class="refs"><summary>Опорные места в репозитории и OWASP</summary><ul>
+<li><code>src/swarmy/core/config.py:167–177</code> — Права файла на POSIX</li>
+<li><code>src/swarmy/core/session.py:1187–1224</code> — Подстановка и источник событий</li>
+<li><code>src/swarmy/tools/http/client.py:659–671</code> — Предупреждение</li>
+<li><code>src/swarmy/tools/http/client.py:834–849</code> — Сохранение исходного трафика</li>
+<li><code>SECURITY.md:124–135</code> — Граница внешней авторизации</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi03-identity-and-privilege-abuse/">Описание ASI03 в OWASP</a></li>
+  </ul></details>
+</section>
+<section id="asi04" class="slide asi amber" aria-labelledby="asi04-title" data-crumb="ASI04 / Цепочка поставок">
+  <header class="slide-header">
+    <p class="kicker">ASI04 / Уязвимости цепочки поставок</p>
+    <h2 id="asi04-title" tabindex="-1">Фиксация зависимостей уменьшает дрейф, модули требуют доверия</h2>
+    <p class="asi-name" lang="en">Agentic Supply Chain Vulnerabilities</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>Как проявляется риск</h3>
+      <p>Компрометация зависимости, модуля, навыка или его описания меняет код либо инструкции, которым доверяет сессия.</p>
+      <ol class="track" aria-label="Связанные компоненты"><li>Зависимости и модули</li><li>Lockfile и контракт загрузки</li><li>Сборка графа</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>Что снижает риск</h3>
+      <ul><li><strong>Воспроизводимые зависимости</strong>uv.lock фиксирует версии и хеши. CI проверяет согласованность lockfile. На исследуемом снимке deepagents зафиксирован в версии 0.7.41.</li><li><strong>Проверка контракта модуля</strong>Загрузчик проверяет манифест, сигнатуры, описания, имена, события и правила согласования. Невалидный набор останавливает запуск сессии.</li><li><strong>Ограничение подключаемых каналов</strong>Навыки доступны агентам через маршруты только для чтения. Поле mcp_servers присутствует в конфигурации, но в сборку графа v0.1 не передаётся.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Остаточный риск</b><p>Проверка контракта оценивает форму модуля. Его происхождение, добросовестность кода и описаний остаются зоной доверия оператора. В просмотренном workflow GitHub Actions закреплены тегами.</p></div>
+  <div class="asi-actions"><a href="#architecture">Связанная схема →</a><a href="#matrix">К карте ASI ↗</a></div>
+  <details class="refs"><summary>Опорные места в репозитории и OWASP</summary><ul>
+<li><code>uv.lock:786–797</code> — Версия и хеши deepagents</li>
+<li><code>.github/workflows/ci.yml:44–56</code> — Actions и контроль lockfile</li>
+<li><code>src/swarmy/modules/loader.py:789–862</code> — Сборка и ошибки загрузки</li>
+<li><code>src/swarmy/core/config.py:387–405</code> — Поле MCP</li>
+<li><code>src/swarmy/core/engine.py:382–392</code> — Фактические аргументы сборки</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi04-agentic-supply-chain-vulnerabilities/">Описание ASI04 в OWASP</a></li>
+  </ul></details>
+</section>
+<section id="asi05" class="slide asi amber" aria-labelledby="asi05-title" data-crumb="ASI05 / Исполнение кода">
+  <header class="slide-header">
+    <p class="kicker">ASI05 / Неожиданное исполнение кода</p>
+    <h2 id="asi05-title" tabindex="-1">Граф ограничивает выполнение, Python-модули работают внутри процесса</h2>
+    <p class="asi-name" lang="en">Unexpected Code Execution (RCE)</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>Как проявляется риск</h3>
+      <p>Путь от текста или внешнего расширения к выполнению кода может дать доступ к файлам, сети и данным оператора.</p>
+      <ol class="track" aria-label="Связанные компоненты"><li>Подключённый Python-модуль</li><li>Импорт в процесс Swarmy</li><li>Проверка контракта</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>Что снижает риск</h3>
+      <ul><li><strong>Ограниченные возможности графа</strong>Сборка использует StateBackend либо CompositeBackend поверх него. Маршруты навыков только для чтения, backend выполнения shell-команд не подключён.</li><li><strong>Статические проверки</strong>Загрузчик ищет запрещённые сетевые и процессные импорты и вызовы. Для Python-скриптов навыков проводится AST-проверка без импорта этих скриптов.</li><li><strong>Контракт расширения</strong>Модуль включается в граф после валидации. Python-импорт инструментов выполняется в том же процессе, в котором работает сессия.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Остаточный риск</b><p>Для модулей отсутствует песочница уровня ОС. Файлы инструментов импортируются до AST-проверки, поэтому проверка сама по себе не защищает от побочных эффектов при импорте.</p></div>
+  <div class="asi-actions"><a href="#architecture">Связанная схема →</a><a href="#matrix">К карте ASI ↗</a></div>
+  <details class="refs"><summary>Опорные места в репозитории и OWASP</summary><ul>
+<li><code>src/swarmy/core/skills.py:272–308</code> — Отказ в изменении навыка</li>
+<li><code>src/swarmy/core/skills.py:333–363</code> — Конфигурация backend</li>
+<li><code>src/swarmy/modules/loader.py:589–624</code> — Проверка скриптов навыков</li>
+<li><code>src/swarmy/modules/loader.py:1055–1084</code> — Порядок импорта и проверки</li>
+<li><code>src/swarmy/modules/loader.py:358–378</code> — Исполнение при импорте</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi05-unexpected-code-execution-rce/">Описание ASI05 в OWASP</a></li>
+  </ul></details>
+</section>
+<section id="asi06" class="slide asi cyan" aria-labelledby="asi06-title" data-crumb="ASI06 / Отравление памяти">
+  <header class="slide-header">
+    <p class="kicker">ASI06 / Отравление памяти и контекста</p>
+    <h2 id="asi06-title" tabindex="-1">Извлечённая память проверяется по форме и проецируется заново</h2>
+    <p class="asi-name" lang="en">Memory &amp; Context Poisoning</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>Как проявляется риск</h3>
+      <p>Ложный факт или инструкция переживает перезапуск, возвращается через поиск либо сохранённое состояние и влияет на последующие действия.</p>
+      <ol class="track" aria-label="Связанные компоненты"><li>MemoryStore / FTS5</li><li>Проекция результата чтения</li><li>Новый контекст модели</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>Что снижает риск</h3>
+      <ul><li><strong>Память на сессию</strong>Предметные записи, FTS5, журнал и чекпойнты хранятся в SQLite конкретной папки. Платформенные инструменты используют схему Pydantic и API MemoryStore.</li><li><strong>Повторная маркировка при чтении</strong>Результаты memory_get и поиска проходят через ProjectorMiddleware. Асинхронный анализ результатов судьёй возможен при его настройке.</li><li><strong>Различение событий и записей</strong>У событий есть источник и корреляция. У факта и заметки атрибуция слабее: поля source и author передаёт вызывающий инструмент.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Остаточный риск</b><p>Валидация формы не проверяет достоверность утверждения. Отдельно стоит доверие к сохранённым данным: при resume служебные решения judge читаются из общей таблицы фактов, доступной для агентских записей через платформенные инструменты.</p></div>
+  <div class="asi-actions"><a href="#context">Связанная схема →</a><a href="#matrix">К карте ASI ↗</a></div>
+  <details class="refs"><summary>Опорные места в репозитории и OWASP</summary><ul>
+<li><code>src/swarmy/core/session.py:643–661</code> — Память, поиск и проектор сессии</li>
+<li><code>src/swarmy/tools/platform.py:415–462</code> — Поля provenance фактов и заметок</li>
+<li><code>src/swarmy/tools/projector.py:506–574</code> — Проекция результатов</li>
+<li><code>src/swarmy/core/session.py:1029–1107</code> — Восстановление служебного состояния</li>
+<li><code>src/swarmy/memory/store.py:354–363</code> — Запись предметных фактов и заметок</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi06-memory-context-poisoning/">Описание ASI06 в OWASP</a></li>
+  </ul></details>
+</section>
+<section id="asi07" class="slide asi violet" aria-labelledby="asi07-title" data-crumb="ASI07 / Связь агентов">
+  <header class="slide-header">
+    <p class="kicker">ASI07 / Небезопасная связь между агентами</p>
+    <h2 id="asi07-title" tabindex="-1">Делегация и события остаются внутри одного процесса</h2>
+    <p class="asi-name" lang="en">Insecure Inter-Agent Communication</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>Как проявляется риск</h3>
+      <p>Ненадёжное межагентное сообщение может подменить отправителя, исказить результат или направить работу другому получателю.</p>
+      <ol class="track" aria-label="Связанные компоненты"><li>Делегация task()</li><li>Тип и корреляция</li><li>Журнал → EventBus</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>Что снижает риск</h3>
+      <ul><li><strong>Локальный протокол графа</strong>Оркестратор делегирует через task() в deepagents. CorrelationMiddleware связывает вызов, результат и события одной делегации.</li><li><strong>Источник задаёт платформа</strong>Модульный emit_event ограничен объявленными типами, а payload проверяется по реестру. Источник и корреляция задаются при сборке инструмента.</li><li><strong>Журнал до публикации</strong>Запись события коммитится до передачи в шину. TUI и runtime получают связанный поток по подписке.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Остаточный риск</b><p>Межагентного сетевого транспорта в v0.1 нет. Метаданные источника действуют на штатном интерфейсе в пределах доверенного процесса. Они не удостоверяют истинность текста результата.</p></div>
+  <div class="asi-actions"><a href="#coordination">Связанная схема →</a><a href="#matrix">К карте ASI ↗</a></div>
+  <details class="refs"><summary>Опорные места в репозитории и OWASP</summary><ul>
+<li><code>src/swarmy/core/runtime.py:467–586</code> — Корреляция делегации</li>
+<li><code>src/swarmy/core/session.py:1216–1224</code> — Идентичность и типы модуля</li>
+<li><code>src/swarmy/events/emit.py:75–113</code> — Валидация и порядок доставки</li>
+<li><code>src/swarmy/events/journal.py:102–141</code> — Коммит журнала</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi07-insecure-inter-agent-communication/">Описание ASI07 в OWASP</a></li>
+  </ul></details>
+</section>
+<section id="asi08" class="slide asi blue" aria-labelledby="asi08-title" data-crumb="ASI08 / Каскад отказов">
+  <header class="slide-header">
+    <p class="kicker">ASI08 / Каскадные отказы</p>
+    <h2 id="asi08-title" tabindex="-1">Общий лимит сдерживает нагрузку параллельных делегаций</h2>
+    <p class="asi-name" lang="en">Cascading Failures</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>Как проявляется риск</h3>
+      <p>Одна ошибка, задержка или неверное решение может вызвать повторные действия нескольких агентов и усилить отказ.</p>
+      <ol class="track" aria-label="Связанные компоненты"><li>Параллельные делегации</li><li>Общий ResourceLimiter</li><li>Отказ и обратная связь</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>Что снижает риск</h3>
+      <ul><li><strong>Разделение параллелизма и квоты</strong>Один семафор и один счётчик бюджета ограничивают все делегации, скорость учитывается по хосту. На чтение и соединение действуют тайм-ауты.</li><li><strong>Отказ становится сигналом</strong>Клиент и оркестратор публикуют GuardrailBlocked с правилом и причиной. При настроенном judge ошибка обращения к модели даёт эскалацию, а детерминированный запрет сохраняется.</li><li><strong>Последовательная запись графа</strong>Runtime сериализует вызовы одного потока оркестратора. Чекпойнты и журнал позволяют продолжить работу после прерывания.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Остаточный риск</b><p>HTTP-бюджет ограничивает сеть в текущем запуске. Общая квота на вызовы моделей и автоматическая остановка по каскаду ошибок в Swarmy не подтверждены. Нераспознанный текстовый вердикт judge обычно становится отметкой.</p></div>
+  <div class="asi-actions"><a href="#perimeter">Связанная схема →</a><a href="#matrix">К карте ASI ↗</a></div>
+  <details class="refs"><summary>Опорные места в репозитории и OWASP</summary><ul>
+<li><code>src/swarmy/tools/limits.py:117–202</code> — Состояние общего лимитера</li>
+<li><code>src/swarmy/tools/http/client.py:772–801</code> — Лимит и обработка ошибок</li>
+<li><code>src/swarmy/guardrails/judge.py:425–466</code> — Тайм-аут и невалидный ответ</li>
+<li><code>src/swarmy/core/runtime.py:1000–1010</code> — Сериализация вызовов графа</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi08-cascading-failures/">Описание ASI08 в OWASP</a></li>
+  </ul></details>
+</section>
+<section id="asi09" class="slide asi violet" aria-labelledby="asi09-title" data-crumb="ASI09 / Доверие оператора">
+  <header class="slide-header">
+    <p class="kicker">ASI09 / Эксплуатация доверия оператора</p>
+    <h2 id="asi09-title" tabindex="-1">Оператор видит вызов, его источник и правило согласования</h2>
+    <p class="asi-name" lang="en">Human-Agent Trust Exploitation</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>Как проявляется риск</h3>
+      <p>Убедительный текст агента и очередь однотипных запросов могут привести к автоматическому или ошибочному одобрению.</p>
+      <ol class="track" aria-label="Связанные компоненты"><li>interrupt_on</li><li>Карточка и очередь в TUI</li><li>OperatorDecision</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>Что снижает риск</h3>
+      <ul><li><strong>Карточка показывает намерение</strong>TUI показывает имя инструмента, маскированное представление аргументов и происхождение запроса с правилом или профилем.</li><li><strong>Решение сохраняется</strong>Оператор выбирает approve, edit или reject. Решение журналируется до возобновления, а ожидающие прерывания хранятся в SQLite.</li><li><strong>Согласование и правила действуют вместе</strong>При возобновлении одобренный или отредактированный вызов снова проходит через guardrails. Для эскалаций judge предусмотрен отдельный источник.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Остаточный риск</b><p>Карточка показывает дайджест аргументов с бюджетом, а часть действий не попадает под выбранный профиль. Усталость от согласований и доверие к результатам остаются человеческими факторами.</p></div>
+  <div class="asi-actions"><a href="#hitl">Связанная схема →</a><a href="#matrix">К карте ASI ↗</a></div>
+  <details class="refs"><summary>Опорные места в репозитории и OWASP</summary><ul>
+<li><code>src/swarmy/tui/chat/approvals.py:370–409</code> — Содержимое карточки</li>
+<li><code>src/swarmy/tui/panels/approvals.py:134–148</code> — Колонки очереди</li>
+<li><code>src/swarmy/core/hitl.py:706–804</code> — Решение и возобновление</li>
+<li><code>src/swarmy/core/session.py:684–706</code> — Проекция дайджеста и восстановление</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi09-human-agent-trust-exploitation/">Описание ASI09 в OWASP</a></li>
+  </ul></details>
+</section>
+<section id="asi10" class="slide asi violet" aria-labelledby="asi10-title" data-crumb="ASI10 / Агент вышел из роли">
+  <header class="slide-header">
+    <p class="kicker">ASI10 / Отклонение агента от роли</p>
+    <h2 id="asi10-title" tabindex="-1">Действия ограничены, видны оператору и прерываются</h2>
+    <p class="asi-name" lang="en">Rogue Agents</p>
+  </header>
+  <div class="asi-grid">
+    <div class="panel risk-panel">
+      <h3>Как проявляется риск</h3>
+      <p>Агент может систематически отклоняться от назначения, даже когда его отдельные действия проходят штатные проверки.</p>
+      <ol class="track" aria-label="Связанные компоненты"><li>Агент и делегации</li><li>Лимиты и журнал</li><li>Управление оператором</li></ol>
+    </div>
+    <div class="panel controls">
+      <h3>Что снижает риск</h3>
+      <ul><li><strong>Режим задаёт сессия</strong>interactive добавляет точки согласования в графе оркестратора. mission сохраняет профиль. Смена режима и расширение scope предусмотрены в API Session с аудитом.</li><li><strong>Наблюдаемость</strong>Журнал связывает делегации, блокировки и решения. Консоль показывает активности и контексты агентов. Оператор может направить подсказку активной делегации.</li><li><strong>Остановка и продолжение</strong>Выход из TUI отменяет и дожидается рабочих задач, затем закрывает сессию. Состояние графа позволяет возобновить работу с сохранённой точки.</li></ul>
+    </div>
+  </div>
+  <div class="callout"><b>Остаточный риск</b><p>Автоматический детектор устойчивого отклонения и изолированный kill switch для отдельного агента не подтверждены. Предварительные отказы в middleware субагента возвращаются в граф, но его pipeline собран без отдельной записи отказа в журнал.</p></div>
+  <div class="asi-actions"><a href="#hitl">Связанная схема →</a><a href="#matrix">К карте ASI ↗</a></div>
+  <details class="refs"><summary>Опорные места в репозитории и OWASP</summary><ul>
+<li><code>src/swarmy/core/session.py:458–553</code> — Смена режима и scope</li>
+<li><code>src/swarmy/core/session.py:557–630</code> — Операторская подсказка</li>
+<li><code>src/swarmy/tui/app.py:1319–1346</code> — Остановка рабочих задач</li>
+<li><code>src/swarmy/core/engine.py:382–392</code> — Чекпойнтер графа</li>
+<li><code>src/swarmy/modules/loader.py:1404–1429</code> — Сборка pipeline субагента</li>
+<li><code>src/swarmy/guardrails/pipeline.py:492–505</code> — Запись зависит от обработчика</li>
+<li><a href="https://genai.owasp.org/agentic-applications-2026/asi10-rogue-agents/">Описание ASI10 в OWASP</a></li>
+  </ul></details>
+</section>
+
+      <section id="conclusion" class="slide" aria-labelledby="conclusion-title" data-crumb="Выводы и источники">
+        <header class="slide-header">
+          <p class="kicker">Вывод</p>
+          <h2 id="conclusion-title" tabindex="-1">Защита сильнее всего на штатном пути вызова</h2>
+          <p class="deck-lede">Все десять угроз имеют меры снижения риска. Их охват определяется тем, где именно платформа контролирует действие, данные или решение.</p>
+        </header>
+        <div class="closing">
+          <div class="panel blue"><h3>Исполняемые ограничения</h3><p>Scope, детерминированные правила и общий HTTP-лимитер останавливают вызовы. HITL добавляет условие согласования для отдельных классов и точек решения. <a href="#asi02">ASI02</a> · <a href="#asi08">ASI08</a> · <a href="#asi10">ASI10</a></p></div>
+          <div class="panel cyan"><h3>Контекст и происхождение</h3><p>Проектор и метаданные помогают распознавать источник. Они оставляют вопросы достоверности содержимого и изоляции служебного состояния от предметной памяти. <a href="#asi01">ASI01</a> · <a href="#asi06">ASI06</a> · <a href="#asi07">ASI07</a> · <a href="#asi09">ASI09</a></p></div>
+          <div class="panel amber"><h3>Доверие к окружению</h3><p>Сессия разделяет представление секретов и их использование, проверяет контракт расширений и фиксирует зависимости. Python-модули всё равно выполняются с полномочиями процесса. <a href="#asi03">ASI03</a> · <a href="#asi04">ASI04</a> · <a href="#asi05">ASI05</a></p></div>
+        </div>
+        <p class="method">Охват — самозащита Swarmy v0.1.0. Сопоставление опирается на исходники, штатные пути CLI/TUI и проектные документы. Прошли 120 выборочных unit-тестов проектора, лимитера, событий, журнала и HITL. Снимок включает локальные изменения поверх <code>e76f5ea</code>. Внешние провайдеры, реальные цели и сторонние модули не проверялись.</p>
+        <details class="refs"><summary>Источники и ориентиры</summary><ul>
+          <li><a href="https://genai.owasp.org/top-10-for-agentic-applications-2026/">OWASP Top 10 for Agentic Applications 2026</a> — официальный перечень и определения</li>
+          <li><code>SECURITY.md</code> — модель угроз, принятые риски и проектная политика ASI</li>
+          <li><code>docs/development/architecture.md</code> — слои, пути исполнения и архитектурные решения</li>
+          <li><code>docs/development/spec.md</code> — цели и решения по безопасности</li>
+          <li>Опорные строки исходников приведены на слайдах. Номера относятся к исследованной локальной рабочей копии.</li>
+        </ul></details>
+      </section>
+    </main>
+    <footer class="foot" aria-label="Управление презентацией">
+      <button id="prev" type="button" aria-label="Предыдущий слайд">← Назад</button>
+      <div class="foot-middle">
+        <span class="counter" aria-live="polite">01 / 21</span>
+        <div class="progress" aria-hidden="true"><span></span></div>
+        <span aria-hidden="true"><kbd>←</kbd> <kbd>→</kbd></span>
+      </div>
+      <button id="next" type="button" aria-label="Следующий слайд">Далее →</button>
+    </footer>
+  </div>
+</div>
+<script>
+(() => {
+  const stage = document.querySelector('#stage');
+  const slides = Array.from(stage.querySelectorAll('.slide'));
+  const slideIds = slides.map((slide) => slide.id);
+  const links = Array.from(document.querySelectorAll('.nav-link'));
+  const rail = document.querySelector('.rail');
+  const menu = document.querySelector('.menu-toggle');
+  const previous = document.querySelector('#prev');
+  const next = document.querySelector('#next');
+  const counter = document.querySelector('.counter');
+  const progress = document.querySelector('.progress span');
+  const crumb = document.querySelector('.breadcrumb');
+  const skip = document.querySelector('.skip');
+  let active = -1;
+
+  function setMenu(open) {
+    rail.classList.toggle('menu-open', open);
+    menu.setAttribute('aria-expanded', String(open));
+  }
+
+  function show(index, focus = false) {
+    if (index < 0 || index >= slides.length) return;
+    if (index === active && !focus) return;
+    active = index;
+    slides.forEach((slide, position) => { slide.hidden = position !== index; });
+    links.forEach((link) => {
+      if (link.hash === '#' + slideIds[index]) {
+        link.setAttribute('aria-current', 'location');
+        if (link.getClientRects().length) link.scrollIntoView({ block: 'nearest' });
+      } else {
+        link.removeAttribute('aria-current');
+      }
+    });
+    previous.disabled = index === 0;
+    next.disabled = index === slides.length - 1;
+    const label = String(index + 1).padStart(2, '0') + ' / ' + slides.length;
+    counter.textContent = label;
+    crumb.textContent = slides[index].dataset.crumb;
+    progress.style.width = ((index + 1) / slides.length * 100) + '%';
+    stage.scrollTop = 0;
+    if (focus) slides[index].querySelector('h1, h2').focus({ preventScroll: true });
+  }
+
+  function go(index) {
+    if (index < 0 || index >= slides.length) return;
+    const hash = '#' + slideIds[index];
+    if (location.hash !== hash) history.pushState(null, '', hash);
+    setMenu(false);
+    show(index, true);
+  }
+
+  function showHash() {
+    const index = slideIds.indexOf(location.hash.slice(1));
+    if (index !== -1) show(index, active !== -1 && active !== index);
+    if (!location.hash) show(0, active !== -1 && active !== 0);
+  }
+
+  document.addEventListener('click', (event) => {
+    const link = event.target.closest('a[href^="#"]');
+    if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey ||
+        event.ctrlKey || event.shiftKey || event.altKey) return;
+    const index = slideIds.indexOf(link.hash.slice(1));
+    if (index === -1) return;
+    event.preventDefault();
+    go(index);
+  });
+
+  menu.addEventListener('click', () => setMenu(menu.getAttribute('aria-expanded') === 'false'));
+  skip.addEventListener('click', (event) => {
+    event.preventDefault();
+    slides[active].querySelector('h1, h2').focus();
+  });
+  previous.addEventListener('click', () => go(active - 1));
+  next.addEventListener('click', () => go(active + 1));
+  window.addEventListener('hashchange', showHash);
+  window.addEventListener('popstate', showHash);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && rail.classList.contains('menu-open')) {
+      setMenu(false);
+      menu.focus();
+      return;
+    }
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey ||
+        event.shiftKey || event.target.closest('input, textarea, select, [contenteditable], [data-switch], .selector')) return;
+    const byKey = { ArrowLeft: active - 1, ArrowRight: active + 1, Home: 0, End: slides.length - 1 };
+    if (!Object.hasOwn(byKey, event.key)) return;
+    event.preventDefault();
+    go(byKey[event.key]);
+  });
+
+  document.querySelectorAll('[data-switch]').forEach((group) => {
+    const buttons = Array.from(group.querySelectorAll('[data-select]'));
+    const panels = Array.from(group.querySelectorAll('[data-choice]'));
+    const markers = Array.from(group.querySelectorAll('[data-diagram-select]'));
+    const activate = (id) => {
+      buttons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.select === id)));
+      panels.forEach((panel) => { panel.hidden = panel.id !== id; });
+      markers.forEach((marker) => marker.classList.toggle('selected', marker.dataset.diagramSelect === id));
+    };
+    buttons.forEach((button) => button.addEventListener('click', () => activate(button.dataset.select)));
+    markers.forEach((marker) => marker.addEventListener('click', () => {
+      const id = marker.dataset.diagramSelect;
+      const button = buttons.find((choice) => choice.dataset.select === id);
+      if (!button) return;
+      activate(id);
+      button.focus({ preventScroll: true });
+      button.scrollIntoView({ block: 'center' });
+    }));
+    activate(buttons.find((button) => button.getAttribute('aria-pressed') === 'true').dataset.select);
+  });
+
+  const gateProfiles = {
+    paranoid: ['network_write', 'verify', 'destructive'],
+    normal: ['verify', 'destructive'],
+    yolo: ['destructive']
+  };
+  const profileButtons = Array.from(document.querySelectorAll('[data-profile]'));
+  const modeButtons = Array.from(document.querySelectorAll('[data-mode]'));
+  const profileResult = document.querySelector('#profile-result');
+  const risks = Array.from(document.querySelectorAll('[data-risk]'));
+  let profile = 'normal';
+  let mode = 'interactive';
+
+  function updateRiskTable() {
+    const gates = new Set(gateProfiles[profile]);
+    if (mode === 'interactive') {
+      gates.add('verify');
+      gates.add('destructive');
+      gates.add('significant');
+    }
+    risks.forEach((cell) => {
+      const gated = gates.has(cell.dataset.risk);
+      cell.textContent = gated ? 'Нужно согласование' : 'Без согласования';
+      cell.classList.toggle('gated', gated);
+      cell.classList.toggle('clear', !gated);
+    });
+    profileButtons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.profile === profile)));
+    modeButtons.forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.mode === mode)));
+    const note = mode === 'interactive' ? 'Профиль и дополнительные точки оркестратора.' : 'Только базовые правила профиля.';
+    profileResult.textContent = profile + ' + ' + mode + ' · ' + note;
+  }
+
+  profileButtons.forEach((button) => button.addEventListener('click', () => {
+    profile = button.dataset.profile;
+    updateRiskTable();
+  }));
+  modeButtons.forEach((button) => button.addEventListener('click', () => {
+    mode = button.dataset.mode;
+    updateRiskTable();
+  }));
+
+  const filters = Array.from(document.querySelectorAll('[data-filter]'));
+  const cards = Array.from(document.querySelectorAll('.matrix [data-zone]'));
+  const matrixStatus = document.querySelector('#matrix-status');
+  filters.forEach((button) => button.addEventListener('click', () => {
+    const selected = button.dataset.filter;
+    filters.forEach((option) => option.setAttribute('aria-pressed', String(option === button)));
+    cards.forEach((card) => { card.hidden = selected !== 'Все угрозы' && card.dataset.zone !== selected; });
+    matrixStatus.textContent = 'Показано угроз: ' + cards.filter((card) => !card.hidden).length;
+  }));
+
+  document.documentElement.classList.add('js');
+  showHash();
+  if (active === -1) show(0);
+})();
+
+</script>
+</body>
+</html>

@@ -43,14 +43,24 @@ INTEGRATION_COVERAGE ?= 70
 PYTHON_VERSION       ?= 3.15
 
 # Run parameters (arch §3.4): CONFIG — session config file for run/run-debug;
-# ARGS — extra CLI arguments, e.g. ARGS="--profile yolo --mode mission";
-# BREAKPOINT — PYTHONBREAKPOINT for run-debug (disable with BREAKPOINT=0)
+# without it the CLI opens the start screen (D48) and the config is picked there;
+# ARGS — extra CLI arguments, e.g. ARGS="--profile yolo --mode mission"
+# or ARGS="--resume swarmy-session"; BREAKPOINT — PYTHONBREAKPOINT for run-debug
+# (disable with BREAKPOINT=0)
 CONFIG               ?=
 ARGS                 ?=
 BREAKPOINT           ?= pdb.set_trace
 
+# Optional dependency groups that run/run-debug add on top of the default (dev)
+# set — `demo` carries the DeepSeek provider used by demos/ (pyproject
+# [dependency-groups].demo); `uv run --group demo` installs it on demand, the same
+# way scripts/run/ launch the demos. `make sync` itself stays on the default
+# groups; RUN_GROUPS= (empty) opts out.
+RUN_GROUPS           ?= demo
+
 UV                   ?= uv
 PY                   := $(UV) run python
+PY_RUN               := $(UV) run$(if $(RUN_GROUPS), $(addprefix --group ,$(RUN_GROUPS))) python
 
 .PHONY: help sync lock lock-check upgrade-deepagents build install \
         lint lint-ruff lint-format format typecheck \
@@ -126,13 +136,11 @@ smoke-py315: ## Smoke on Python 3.15 — runtime target (spec §11), isolated th
 
 # ---- Run and debug (arch §3.4: the CLI builds SessionConfig and brings up the TUI) ----
 
-run: ## Run a session: make run CONFIG=session.yaml [ARGS="--profile normal --mode interactive"]
-	@test -n "$(CONFIG)" || { echo "ERROR: specify CONFIG=session.yaml (arch §3.4)"; exit 2; }
-	$(PY) -m swarmy $(CONFIG) $(ARGS)
+run: ## Run a session: make run [CONFIG=session.yaml] [ARGS="--profile normal --mode interactive"] — without CONFIG the start screen opens (D48); RUN_GROUPS=demo adds the optional DeepSeek provider
+	$(PY_RUN) -m swarmy $(CONFIG) $(ARGS)
 
-run-debug: ## Debug run: python -X dev (asyncio debug, verbose warnings) + PYTHONBREAKPOINT
-	@test -n "$(CONFIG)" || { echo "ERROR: specify CONFIG=session.yaml (arch §3.4)"; exit 2; }
-	PYTHONBREAKPOINT=$(BREAKPOINT) $(PY) -X dev -m swarmy $(CONFIG) $(ARGS)
+run-debug: ## Debug run: python -X dev (asyncio debug, verbose warnings) + PYTHONBREAKPOINT; CONFIG optional as for run
+	PYTHONBREAKPOINT=$(BREAKPOINT) $(PY_RUN) -X dev -m swarmy $(CONFIG) $(ARGS)
 
 # ---- All gates together: CI parity (arch §15.4: sync → ruff → ty → unit 85 → integration 70 → smoke) ----
 
@@ -153,6 +161,6 @@ clean-all: clean ## Same + remove .venv (full reinstall: `make sync`)
 help: ## Show this help
 	@echo "swarmy — developer commands (gates from docs/development: spec §11/§12.2, arch §15, roadmap T1.1.x/T1.5.6/T2.4.3)"
 	@echo "Usage: make <target> [VARIABLE=value]"
-	@echo "Key variables: TYPECHECKER=ty|mypy  UNIT_COVERAGE=85  INTEGRATION_COVERAGE=70  CONFIG=session.yaml  ARGS=...  BREAKPOINT=pdb.set_trace"
+	@echo "Key variables: TYPECHECKER=ty|mypy  UNIT_COVERAGE=85  INTEGRATION_COVERAGE=70  CONFIG=session.yaml (optional; without it the start screen)  ARGS=...  BREAKPOINT=pdb.set_trace  RUN_GROUPS=demo (optional groups for run/run-debug; empty to opt out)"
 	@echo
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9][a-zA-Z0-9_-]*:.*## / { split($$1, t, " "); printf "  %-20s %s\n", t[1], $$2 }' $(MAKEFILE_LIST)

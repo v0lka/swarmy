@@ -14,12 +14,14 @@ from swarmy import __version__
 from swarmy.cli import build_parser, main
 
 
-def test_main_prints_help_and_returns_zero(
+def test_main_without_arguments_requires_a_terminal(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """No arguments -> usage on stdout, process exit code 0 (F0 criterion)."""
-    assert main([]) == 0
-    assert "usage: swarmy" in capsys.readouterr().out
+    """No arguments no longer print usage; without a TTY the console reports and exits 2."""
+    assert main([]) == 2
+    captured = capsys.readouterr()
+    assert "usage: swarmy" not in captured.out
+    assert "requires a terminal" in captured.err
 
 
 def test_version_flag_exits_zero(capsys: pytest.CaptureFixture[str]) -> None:

@@ -11,6 +11,11 @@ Built on the [deepagents](https://github.com/langchain-ai/deepagents) harness
 specialized subagent modules** (recon, vulnerability detectors, attack-tree
 builders) — see `docs/development/architecture.md` for the module contract.
 
+[![The swarmy start screen — a Textual TUI with the New scan / Help / Exit menu](docs/screenshots/wide-140x40-start.svg)](docs/screenshots/wide-140x40-start.svg)
+
+More console screenshots — both layout regimes and every tab — in
+[`docs/screenshots/`](docs/screenshots/README.md).
+
 ## ⚠️ Legal disclaimer
 
 swarmy is a tool for all kinds of **penetration testers**. You are responsible

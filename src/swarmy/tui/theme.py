@@ -25,7 +25,7 @@ itself, so the design tokens can never restyle it away.
 from __future__ import annotations
 
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, TypeVar
 
 from textual.theme import Theme
 
@@ -35,6 +35,11 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from textual.app import App
+
+#: The return type of the Textual application :func:`register_swarmy_theme`
+#: is registering the theme on (the console returns ``None``, the start screen
+#: returns the chosen config path).
+_ReturnType = TypeVar("_ReturnType")
 
 #: The theme name as registered on the app (the value of ``App.theme``).
 THEME_NAME: Final[str] = "swarmy-dark"
@@ -125,7 +130,7 @@ SWARMY_DARK: Final[Theme] = Theme(
 )
 
 
-def register_swarmy_theme(app: App[None]) -> None:
+def register_swarmy_theme(app: App[_ReturnType]) -> None:
     """Register :data:`SWARMY_DARK` on ``app`` and make it the active theme.
 
     Call it right after ``App.__init__``: the registration must precede the

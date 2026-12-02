@@ -22,7 +22,7 @@ from langgraph.types import Interrupt, StateSnapshot
 from tests.helpers.fake_models import ScriptedChatModel, final_reply, one_shot_model, task_call
 
 from swarmy.core.config import ScopeEntries, SecretsConfig, SessionConfig, TargetConfig
-from swarmy.core.session import Session, SessionError
+from swarmy.core.session import Session, SessionError, SessionExistsError
 
 pytestmark = pytest.mark.unit
 
@@ -145,7 +145,8 @@ async def test_double_open_is_error_resume_is_separate(
     session_dir = tmp_path / "s"
     first = await Session.open(config=_config(tmp_path), session_dir=session_dir, model=model)
     await first.close()
-    with pytest.raises(SessionError, match=r"already contains memory\.sqlite"):
+    # the typed variant of SessionError the CLI turns into the existing-session dialog (D49)
+    with pytest.raises(SessionExistsError, match=r"already contains memory\.sqlite"):
         await Session.open(config=_config(tmp_path), session_dir=session_dir, model=model)
     resumed = await Session.resume(session_dir=session_dir, model=model)
     try:

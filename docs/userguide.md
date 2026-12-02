@@ -124,7 +124,7 @@ For development use the `Makefile` targets (`make help`):
 | `make test` | unit + integration with coverage thresholds (unit ≥ 85%, integration ≥ 70%) |
 | `make smoke` / `make smoke-py315` | `swarmy --version` + `--help` / in isolation on Python 3.15 |
 | `make build` | sdist + wheel into `dist/` |
-| `make run CONFIG=session.yaml` | run a session (`ARGS="--profile normal --mode mission"`) |
+| `make run [CONFIG=session.yaml]` | run a session (`ARGS="--profile normal --mode mission"`); without `CONFIG` the start screen opens (§5.1). The run targets add the optional `demo` dependency group (the DeepSeek provider of `demos/`) on demand; `RUN_GROUPS=` opts out |
 | `make clean` / `make clean-all` | remove artifacts / and `.venv` as well |
 
 ### 2.3. Installing as a tool
@@ -143,7 +143,7 @@ If a publication happens in the future, the distribution will be called
 
 ```sh
 swarmy --version    # package version
-swarmy              # without arguments prints the CLI help
+swarmy              # without arguments opens the start screen
 ```
 
 ---
@@ -406,14 +406,27 @@ Behavior:
   applies to a `--goal-file` / `goal.md` that is unreadable or empty;
 - if `secrets.yaml` lies next to the config file — it is copied into the
   session folder with `0600` permissions (§4.3);
+- if the session folder (`--session-dir`, default `./swarmy-session`) already
+  contains a session (`memory.sqlite`), a fresh start does **not** fail: the
+  **existing-session dialog** asks — **Continue existing session** (the
+  `--resume` path: the folder's own `session.yaml`, no goal auto-start) or
+  **Start session anew** (the old folder is renamed to
+  `<name>-<YYYYMMDD-HHMMSS>` beside it — nothing is deleted — and the new
+  session opens in the requested folder); `esc` cancels and opens nothing.
+  Without a terminal the error is reported as before (exit 2) — use `--resume`
+  there;
 - with `--goal-file PATH`, or when `goal.md` lies next to the config file, the
   console sends its text as the first chat message on start: the mission begins
   by itself, no typing needed (`--resume` never auto-starts). The first
   orchestrator step may take minutes (a `task()` delegation runs inside it) —
   the panels keep updating while it runs;
 - the CLI always brings up the TUI console: there is no headless mode in v0.1;
-- `swarmy` without arguments prints the help and does not pull in the heavy
-  L0 stack.
+- `swarmy` without arguments opens the **start screen**: the animated ASCII
+  logo over a three-item menu — **1** new scan (a file picker over
+  `*.yaml`/`*.yml` that starts the scan), **2** help (this guide, rendered
+  full screen in the console palette), **3** exit. The start screen needs a
+  terminal (stdin and stdout); `--help` remains the only way to print the
+  command-line reference. No L0 stack is imported before a config is chosen.
 
 ### 5.2. Quick start: the demo scenario
 
@@ -535,6 +548,9 @@ of untrusted target content is deliberately not part of it and cannot be restyle
 | 6 | **Plan** | The orchestrator's todos and the session statistics — §6.7 |
 | 7 | **Approvals** | The whole pending HITL queue (read-only overview; decisions are given in Chat) — §6.5 |
 | 8 | **Session** | Target, scope, profile, mode, model, the module roster, the session folder, uptime, limiter counters — §6.8 |
+
+The start screen (`swarmy` without arguments) is described in §5.1; the rest of
+this section covers the console over an open session.
 
 ### 6.1. Keys
 

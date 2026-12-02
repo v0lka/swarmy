@@ -164,9 +164,9 @@ def _prepare_session_dir(session_dir: Path) -> None:
     if (session_dir / "memory.sqlite").exists():
         msg = (
             f"session directory {session_dir} already contains memory.sqlite; "
-            "open a fresh directory or use resume"
+            "resume it with --resume or start in a fresh directory"
         )
-        raise SessionError(msg)
+        raise SessionExistsError(msg)
 
 
 def _require_resumable(session_dir: Path) -> None:
@@ -236,6 +236,17 @@ class SessionError(Exception):
     """A session could not be opened/resumed/closed (fail-fast, arch §4.5)."""
 
 
+class SessionExistsError(SessionError):
+    """``Session.open`` found a session database already in the folder (D49).
+
+    A :class:`SessionError` subclass: the CLI turns exactly this failure into
+    the existing-session dialog (continue it, or start anew after moving the
+    old folder aside); every other caller keeps treating it as an ordinary
+    fail-fast open error. Raised before anything is composed, so no resource
+    is open when it escapes.
+    """
+
+
 class Session:
     """Owner of every component of one session run (arch §2.2, §13.1).
 
@@ -303,8 +314,9 @@ class Session:
         Args:
             config: the fully resolved session config (``SessionConfig.load``).
             session_dir: the portable session folder; created when missing.
-                An existing ``memory.sqlite`` in it is an error — resuming is
-                the separate :meth:`resume` path.
+                An existing ``memory.sqlite`` in it is a
+                :class:`SessionExistsError` — resuming is the separate
+                :meth:`resume` path.
             secrets: operator secrets (``load_secrets`` result); ``None`` is
                 a valid no-secrets session.
             model: the orchestrator model override (L0 id string or
@@ -323,7 +335,10 @@ class Session:
             published).
 
         Raises:
-            SessionError: the folder already holds a session database.
+            SessionExistsError: the folder already holds a session database
+                (a :class:`SessionError`, the fail-fast report of a
+                non-interactive caller).
+            SessionError: another start failure during composition.
         """
         _prepare_session_dir(session_dir)
         session = cls(config=config, session_dir=session_dir)
@@ -1359,4 +1374,4 @@ def _chat_model(model_id: str) -> BaseChatModel:
     return init_chat_model(model_id)
 
 
-__all__ = ["Session", "SessionError"]
+__all__ = ["Session", "SessionError", "SessionExistsError"]

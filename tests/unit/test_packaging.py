@@ -45,19 +45,20 @@ class TestBuildConfiguration:
     """AC: the wheel and sdist both ship ``agents/`` and ``skills/``."""
 
     def test_wheel_maps_data_directories_into_the_package(self) -> None:
-        """``<repo>/agents`` → ``swarmy/agents`` and ``<repo>/skills`` → ``swarmy/skills``."""
+        """``<repo>/agents`` → ``swarmy/agents``, ``skills`` → ``swarmy/skills`` and the start-screen resources."""
         wheel = _build_target("wheel")
         assert "src/swarmy" in wheel["packages"]
         assert wheel["force-include"] == {
             "agents": "swarmy/agents",
             "skills": "swarmy/skills",
+            "resources": "swarmy/resources",
+            "docs/userguide.md": "swarmy/docs/userguide.md",
         }
 
     def test_sdist_includes_data_directories(self) -> None:
         """The source distribution carries the same directories."""
         sdist = _build_target("sdist")
-        assert "agents" in sdist["include"]
-        assert "skills" in sdist["include"]
+        assert {"agents", "skills", "resources", "docs/userguide.md"} <= set(sdist["include"])
 
 
 class TestRuntimeResolution:

@@ -47,8 +47,10 @@ controls risky actions through human-in-the-loop (HITL) mechanisms.
 The system is built on the [deepagents](https://github.com/langchain-ai/deepagents)
 harness (LangChain + LangGraph) as its L0 layer: swarmy extends it only through
 the documented extension points — `create_deep_agent`, `subagents`, `middleware`,
-`interrupt_on`, `checkpointer`, `response_format`, `skills`, MCP — without
-forking or patching the harness itself.
+`interrupt_on`, `checkpointer`, `response_format`, `skills` — without forking or
+patching the harness itself. MCP servers (§4.2) enter through the adapter-loaded
+`tools=` extension point (`langchain-mcp-adapters`; deepagents 0.7.41 has no MCP
+facility of its own).
 
 ### 1.2. Target audience and primary scenario
 
@@ -104,7 +106,7 @@ already there, §6.2).
 Runtime dependencies (pinned by `uv.lock`, deepagents is pinned to `>=0.7.41,<0.8`):
 `deepagents`, `pydantic>=2,<3`, `httpx>=0.27`, `textual>=1.0`, `rich>=13.7`,
 `jinja2>=3.1`, `aiosqlite>=0.20`, `langgraph-checkpoint-sqlite>=2.0.4`,
-`pyyaml>=6.0`.
+`pyyaml>=6.0`, `langchain-mcp-adapters` (the loader of the D50 MCP server tools).
 
 ### 2.2. Installing from sources
 
@@ -125,6 +127,7 @@ For development use the `Makefile` targets (`make help`):
 | `make smoke` / `make smoke-py315` | `swarmy --version` + `--help` / in isolation on Python 3.15 |
 | `make build` | sdist + wheel into `dist/` |
 | `make run [CONFIG=session.yaml]` | run a session (`ARGS="--profile normal --mode mission"`); without `CONFIG` the start screen opens (§5.1). The run targets add the optional `demo` dependency group (the DeepSeek provider of `demos/`) on demand; `RUN_GROUPS=` opts out |
+| `make run-debug` | the same run under `python -X dev` (asyncio debug, verbose warnings) with `PYTHONBREAKPOINT=pdb.set_trace` (`BREAKPOINT=0` disables the breakpoint hook); `CONFIG`/`ARGS` as for `make run` |
 | `make clean` / `make clean-all` | remove artifacts / and `.venv` as well |
 
 ### 2.3. Installing as a tool
@@ -238,7 +241,7 @@ limits:                                    # global session invariants (§4.6)
   read_timeout_s: 30
 
 memory:
-  search_backend: fts5                     # vec — reserved
+  search_backend: fts5                     # the only value accepted in v0.1 (vec — phase 2 — is rejected)
 
 context:                                   # projector byte budgets (§8.4)
   budgets:
@@ -257,7 +260,7 @@ judge:                                     # LLM judge (§8.1); model: null = di
 policies:                                  # event policies (§9.3); may be omitted
   - {on: FindingCandidate, action: notify_orchestrator, template: verify_finding}
 
-mcp_servers: []                            # reserved: not activated in v0.1
+mcp_servers: []                            # remote MCP server URLs, http(s) only (D50)
 agents_dirs: ["./agents"]                  # user module directories
 ```
 
@@ -280,13 +283,23 @@ session-start error). All keys:
 | `guardrails` | `engine_rules: bool` | `true` |
 | `judge` | `tools[]`, `model`, `confidence_threshold` (0..1), `timeout_s` | `[]`, `null` (disabled), `0.7`, `15` |
 | `policies` | a list of `{on, action, template}` | built-in defaults (§9.3) |
-| `mcp_servers` | a list | `[]` — **not activated in v0.1** (the field is accepted by the config, but the engine does not use it yet) |
+| `mcp_servers` | `list[str]` — remote `http(s)` MCP server URLs only; a path ending in `/sse` selects the SSE transport, anything else streamable HTTP (stdio is not configurable) | `[]` |
 | `agents_dirs` | a list of paths | `[]` — only built-in modules are loaded |
 
 Resolution priority: **CLI flags → session file → defaults in the code**. The
 result is an immutable object + a `session.yaml` snapshot in the session folder.
 Profile/mode changes at runtime happen only through operator commands and are
 recorded in the journal; the config object itself does not mutate.
+
+Configured MCP servers are listed fail-fast at session start: an unreachable
+server fails the start (§14). Their tools join the orchestrator toolset as
+`mcp-<n>_<tool>` (the positional server name as the prefix) — `destructive`-class
+platform tools gated under every strictness profile, `yolo` included (§7.2);
+arguments and results pass the guardrails and the projector like any other
+tool's. The servers reach the network themselves: their calls bypass the scope
+registry, the limits and the platform HTTP client by design — declaring a server
+is the operator's explicit trust decision for it. `--resume` rebuilds the session
+from the snapshot and lists the servers again.
 
 ### 4.3. Operator secrets: `secrets.yaml`
 
@@ -340,7 +353,8 @@ Scope is the only perimeter in which the platform executes network calls:
 - `ip_subnets` — CIDR subnets (`203.0.113.0/24`);
 - `ports` — an explicit list of ports (if the list is empty — 80/443 depending
   on the scheme);
-- `schemes` — an allowlist of schemes (`http`/`https`).
+- `schemes` — an allowlist of schemes (`http`/`https`); an empty or omitted
+  list allows both.
 
 The check is performed **before** every network hop, including every hop of a
 redirect chain: a cross-domain redirect outside the scope = `GuardrailBlocked`.
@@ -390,13 +404,13 @@ swarmy --version
 | Flag | Semantics |
 |------|-----------|
 | `<config.yaml>` (positional) | path to the session config; starts a new session |
-| `--agents-dir PATH` | user module directory; repeatable; overrides the config's `agents_dirs` |
-| `--profile` | HITL strictness profile; overrides the config |
-| `--mode` | orchestrator autonomy mode; overrides the config |
+| `--agents-dir PATH` | user module directory; repeatable; overrides the config's `agents_dirs` (fresh start; rejected with `--resume`) |
+| `--profile` | HITL strictness profile; overrides the config (fresh start; rejected with `--resume`) |
+| `--mode` | orchestrator autonomy mode; overrides the config (fresh start; rejected with `--resume`) |
 | `--model provider:model` | orchestrator model; overrides the config |
-| `--session-dir PATH` | session folder (`./swarmy-session` by default) |
+| `--session-dir PATH` | session folder (`./swarmy-session` by default; fresh start — rejected with `--resume`) |
 | `--goal-file PATH` | UTF-8 text file with the opening goal; the console sends it as the first chat message on start, so the mission begins without typing. Default: `goal.md` next to the config file, when present. **Cannot** be combined with `--resume` |
-| `--resume SESSION_DIR` | resume an existing session; **cannot** be combined with a config path or `--goal-file` (the goal is already in the journal — no auto-start) |
+| `--resume SESSION_DIR` | resume an existing session; **cannot** be combined with a config path or `--goal-file` (the goal is already in the journal — no auto-start), nor with the fresh-start overrides `--profile`, `--mode`, `--agents-dir`, `--session-dir` — a usage error, exit 2 (only `--model` applies: the session is rebuilt from its own `session.yaml`) |
 | `--version` | version |
 
 Behavior:
@@ -412,21 +426,33 @@ Behavior:
   `--resume` path: the folder's own `session.yaml`, no goal auto-start) or
   **Start session anew** (the old folder is renamed to
   `<name>-<YYYYMMDD-HHMMSS>` beside it — nothing is deleted — and the new
-  session opens in the requested folder); `esc` cancels and opens nothing.
-  Without a terminal the error is reported as before (exit 2) — use `--resume`
-  there;
+  session opens in the requested folder): `1`/`enter` continue, `2` start anew
+  (`tab` switches between the two buttons), `esc` or `ctrl+q` cancel and open
+  nothing. Without a terminal the error is reported as before (exit 2) — use
+  `--resume` there; on the start screen `ctrl+q` exits as well;
 - with `--goal-file PATH`, or when `goal.md` lies next to the config file, the
   console sends its text as the first chat message on start: the mission begins
   by itself, no typing needed (`--resume` never auto-starts). The first
   orchestrator step may take minutes (a `task()` delegation runs inside it) —
   the panels keep updating while it runs;
-- the CLI always brings up the TUI console: there is no headless mode in v0.1;
+- the CLI always brings up the TUI console: there is no headless mode in v0.1 —
+  the demo launchers under `scripts/run/` (`run.sh [--tui] [--keep-up] [DEMO_DIR]`
+  and `run.ps1`, which build and start the demo target via docker compose, plus the
+  headless driver `headless_run.py`, a demo-only helper) all require an exported
+  `DEEPSEEK_API_KEY`: the demos run on `model: deepseek:…`, so the launchers fail
+  before anything starts and the driver exits 1 before opening the session; their
+  reports under `<demo>/reports/<run-id>/` are gitignored. All of it is described in
+  `scripts/run/README.md`;
 - `swarmy` without arguments opens the **start screen**: the animated ASCII
   logo over a three-item menu — **1** new scan (a file picker over
-  `*.yaml`/`*.yml` that starts the scan), **2** help (this guide, rendered
-  full screen in the console palette), **3** exit. The start screen needs a
-  terminal (stdin and stdout); `--help` remains the only way to print the
-  command-line reference. No L0 stack is imported before a config is chosen.
+  `*.yaml`/`*.yml`; `enter` on a file or in the path input selects it, `tab`
+  reaches the path input, `esc` returns to the menu), **2** help (this guide,
+  rendered full screen in the console palette; `esc` or `q` returns to the menu),
+  **3** exit. The start screen needs a
+  terminal (stdin and stdout) — without one `swarmy` exits with code 2
+  (`error: the operator console requires a terminal`); `--help` remains the
+  only way to print the command-line reference. No L0 stack is imported before
+  a config is chosen.
 
 ### 5.2. Quick start: the demo scenario
 
@@ -513,7 +539,7 @@ session folder** (secrets come from the `secrets.yaml` of the same folder; the
 `secrets:` reference map in the snapshot is dropped before validation). A
 session interrupted on an approval keeps waiting for your decision after a
 restart, and the decision can be given. The `--model` flag changes the
-orchestrator model on resume.
+orchestrator model on resume — the only flag the resume path honors (§5.1).
 
 ---
 
@@ -555,7 +581,9 @@ this section covers the console over an open session.
 ### 6.1. Keys
 
 `f1` opens the key reference for the active tab at any moment; `f1` or `esc` closes it.
-The session keeps running while it is open.
+The session keeps running while it is open. The reference's `about` line —
+`swarmy <version> · profile <profile> · mode <mode>` — names the running build
+and its settings.
 
 | Key | Action |
 |---------|----------|
@@ -566,7 +594,7 @@ The session keeps running while it is open.
 | `←` / `→` (on the chip strip) | previous / next agent chip — the strip's own keys while it has the focus |
 | `f1` / `esc` | the key reference / close it |
 | `ctrl+q` | correct exit: WAL checkpoint, session release |
-| any printable key | starts a chat message from any focus |
+| any printable key except `1`–`8` | starts a chat message from any focus (the digits stay navigation until the composer is focused; a focused text field or toggle keeps its own keys) |
 | `enter` (in the composer) | send: to the orchestrator, or — in nudge mode — to the selected delegation |
 | `shift+enter` / `ctrl+j` | a newline in the composer |
 | `↑` / `↓` (in the composer) | on the first/last line: the message history; otherwise move the cursor |
@@ -653,7 +681,7 @@ background.
 
 Decisions are given **in the Chat**, on the card pinned above the composer (§7.4):
 `approval 1 of N pending`, the tool and its key argument, the gate origin
-(profile / rule / mode / judge escalation), the request id and the sanitized
+(profile / module / mode / judge), the request id and the sanitized
 arguments (`args_digest`, collapsed — click to expand). `Approve`, `Reject`, or
 `Edit`: the edit form is an inline JSON field; invalid JSON keeps the card and shows
 the error, valid JSON is sent as the `edit` decision. The card is the only thing that
@@ -674,8 +702,9 @@ The orchestrator's todo list (an L0 state projection written through `write_todo
 until the first todo appears the tab shows the live delegation plan from
 `TaskRequested`/`TaskCompleted`) and session statistics: endpoints by research
 status (`undiscovered/probed/analyzed`) and out-of-scope count, findings by severity
-plus the verified count, delegations running/completed/failed, and the journal event
-total.
+plus the verified count, delegations running/completed/failed, the journal event
+total, `endpoints explored` as `<done/total>` with a progress bar and percent, and
+the uptime.
 
 ### 6.8. Session
 
@@ -707,7 +736,7 @@ determinism):
 | `passive` | reading the target/platform | the default for **platform** tools (`http_get`, `memory_*` incl. `update_finding_status`, `emit_event`, `session_info`, `generate_report`); a module tool is passive only when its author declares it — an undeclared module tool defaults to `destructive` (§11.5) |
 | `network-write` | requests that modify the target | `http_post`, `http_put`, `http_delete` (the class is declared by the platform per tool name; each tool has a fixed method) |
 | `verify` | exploitation checks | explicit declaration via an attribute/the module config (no shipped tool declares it) |
-| `destructive` | potentially breaking operations | explicit declaration — and the fallback for an undeclared module tool |
+| `destructive` | potentially breaking operations | explicit declaration — and the fallback for an undeclared module tool; the tools of configured MCP servers (`mcp-<n>_<tool>`, §4.2) are platform tools of this class under every profile |
 
 ### 7.2. Strictness profiles
 
@@ -869,11 +898,13 @@ the target as data to analyze.
 
 - **Orchestrator** — the only one that makes `task()` delegations; it does not
   test the target itself. Its swarmy tools: `memory_*`, `update_finding_status`, `session_info`,
-  `emit_event`, `generate_report`; plus the L0 built-ins every deep agent has —
+  `emit_event`, `generate_report`, and the tools of the configured MCP servers
+  (§4.2); plus the L0 built-ins every deep agent has —
   `task()` and the filesystem tools `ls`, `read_file`, `write_file`,
   `edit_file`, `glob`, `grep`, `execute`. The system prompt is
-  a fixed template of six sections (role, fallback delegation, untrusted-content
-  rules, policies, boundaries, style) + a generated list of loaded subagents with
+  a fixed template of seven sections (role, untrusted-content rules, policies,
+  operator nudges, boundaries, style, fallback delegation — the last appended only
+  when the roster holds the `generalist`) + a generated list of loaded subagents with
   their `description`.
 - **Subagents** — executors from modules; delegated to by the module's
   `description`; each has an isolated context; `mode: fork` inherits the
@@ -1548,8 +1579,9 @@ by its `description` and delegate `task("tech-fingerprint", ...)`.
 starts as a single list (exit code 2), for example:
 
 ```
-error: agents/tech-fingerprint: tool 'summarize_headers' has no docstring; ...
-error: agents/tech-fingerprint: manifest field 'events': unknown event type ...
+error: session could not be opened: module loading failed, 2 problem(s):
+  - agents/tech-fingerprint: tool 'summarize_headers' has no docstring; ...
+  - agents/tech-fingerprint: manifest field 'events': unknown event type ...
 ```
 
 ### 11.12. Protocols the platform expects
@@ -1663,8 +1695,13 @@ as a reference: `agents/crawler/`, `agents/xss-detector/`.
 - **Correlation**: `correlation_id` links `TaskRequested` → the subagent's events
   → evidence (`metadata`) → `TaskCompleted`.
 - **`session.yaml`** — what the session actually ran with (a config snapshot).
+- **Unregistered event types on replay** — a journal row whose `type` has no
+  payload class in the current process (a module removed or renamed, a journal
+  written by a newer build) decodes as `UnknownEventPayload` (`original_type` +
+  the raw payload JSON) instead of failing the read: resume, report and TUI
+  keep working; the row itself stays untouched in the journal.
 - Operator secrets are structurally absent from the journal and `session.yaml` (§4.3);
-  in the TUI panels masking is applied as well (`SessionState.mask`); v0.1 writes
+  in the TUI panels masking is applied as well (`SessionView.mask`); v0.1 writes
   no session content to stdout.
 
 ---
@@ -1676,11 +1713,12 @@ as a reference: `agents/crawler/`, `agents/xss-detector/`.
 | `error: <location>: <message>` lines at start (one per problem, exit code 2) | `SessionConfig` validation: unknown key, invalid URL, negative budget… | fix the listed lines (the list is complete — fail-fast) |
 | `error: <problem>` lines from `secrets.yaml` | structure/duplicate names/file permissions | see §4.3; on Windows mode 600 is unattainable — protect the directory with the OS |
 | `error: session could not be opened: module loading failed, N problem(s):` followed by `  - …` lines | module contract violations (§11.4–§11.9) | fix all the listed problems — the list covers **all** modules at once |
+| `error: session could not be opened: mcp servers could not be listed: mcp-1 (https://…): <cause>`; on `--resume` the prefix is `error: session could not be resumed: …` (exit code 2) | a configured `mcp_servers` entry is unreachable or refuses the listing (D50) | check the URL and the transport (`/sse` path = SSE, otherwise streamable HTTP) and the server's availability — every failing server is named in the one message |
 | The agent repeats a blocked call | this must not happen: the guardrail's feedback requires adjusting the plan | check `GuardrailBlocked` in the journal; if a rule hinders the mandate — edit `guardrails.yaml`/config (layer 1 cannot be disabled) |
 | All network calls fail after a long run | `total_request_budget` exhausted (the `invariant:budget` invariant) | this is a terminal session state by design; continue in a new session with a larger budget |
 | The approvals queue is not empty, UI closed | the interrupt is persistent | `swarmy --resume <dir>` — the decision can be given after a restart |
 | `judge` "hangs" calls | pre-call escalation or a judge timeout (fail-closed) | resolve the request in Approvals (origin `judge`) or turn the judge off (`judge.model: null`) |
-| The target responds from an unexpected host | a redirect led outside the scope | extend `scope` in the config and restart the session (§4.5) |
+| The target responds from an unexpected host | a redirect led outside the scope | widen `scope` — in the `session.yaml` snapshot of the session folder and then `swarmy --resume <session-dir>`, or in the config of a new session (§4.5; there is no runtime scope tool in v0.1) |
 | `memory.sqlite-wal` remains in the directory | the session did not end correctly | open/resume and close via `ctrl+q` (checkpoint WAL) |
 | The report is empty | no findings/endpoints in memory | the report reflects memory: let the swarm work |
 | The model does not respond / provider errors | no provider key in env | export the standard LangChain provider variables (§2.1) |
@@ -1693,7 +1731,7 @@ as a reference: `agents/crawler/`, `agents/xss-detector/`.
 
 | Class | `passive` | `network-write` | `verify` | `destructive` |
 |-------|-----------|-----------------|----------|----------------|
-| Tools | `http_get`, all `memory_*` (incl. `update_finding_status`), `emit_event`, `session_info`, `generate_report`, module tools declared `passive` | `http_post`, `http_put`, `http_delete` | by declaration (no shipped tool declares `verify`) | by declaration — a module tool without a declaration defaults to `destructive` |
+| Tools | `http_get`, all `memory_*` (incl. `update_finding_status`), `emit_event`, `session_info`, `generate_report`, module tools declared `passive` | `http_post`, `http_put`, `http_delete` | by declaration (no shipped tool declares `verify`) | by declaration — a module tool without a declaration defaults to `destructive`; MCP server tools `mcp-<n>_<tool>` (§4.2) |
 | `paranoid` | — | ✅ gate | ✅ gate | ✅ gate |
 | `normal` | — | — | ✅ gate | ✅ gate |
 | `yolo` | — | — | — | ✅ gate |

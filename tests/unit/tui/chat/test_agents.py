@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from rich.console import Console
+from tests.helpers.textual import wait_until
 from textual import events, on
 from textual.app import App, ComposeResult
 from textual.containers import Vertical
@@ -36,6 +37,7 @@ from swarmy.tui.chat import (
     AgentStrip,
     ChatInput,
     InspectAgentRequested,
+    Transcript,
     chip_markup,
 )
 from swarmy.tui.state import (
@@ -55,6 +57,8 @@ if TYPE_CHECKING:
 
     from textual.pilot import Pilot
     from textual.widget import Widget
+
+    from swarmy.tui.app import SwarmyTui
 
 pytestmark = pytest.mark.unit
 
@@ -130,6 +134,11 @@ def _text(widget: Widget) -> str:
 
 def _chip_texts(strip: AgentStrip) -> list[str]:
     return [_text(chip) for chip in strip.chips]
+
+
+def _selected_labels(app: SwarmyTui) -> list[str]:
+    """The selected chips' labels; ``app.query`` is empty, never ``NoMatches``, unmounted."""
+    return [chip.label for chip in app.query(AgentChipView) if chip.has_class("-selected")]
 
 
 def _click(widget: Widget) -> events.Click:
@@ -557,27 +566,34 @@ async def test_strip_rebuilds_only_when_the_chip_set_changes() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def _drive_until(app: object, pilot: Pilot, *, chips: int) -> list[AgentChipView]:
+async def _drive_until(app: SwarmyTui, pilot: Pilot, *, chips: int) -> list[AgentChipView]:
     """Type the goal and wait until ``chips`` chips exist and the delegations finished."""
 
-    chat_input = app.query_one("#chat-input", ChatInput)  # type: ignore[attr-defined]
+    chat_input = app.query_one("#chat-input", ChatInput)
     chat_input.focus()  # Enter must reach the input, not the transcript
     await pilot.pause()
     chat_input.text = "go"
     await pilot.press("enter")
-    found: list[AgentChipView] = []
-    for _ in range(80):
-        await pilot.pause(0.2)
-        found = list(app.query("#agent-ribbon .agent-chip"))  # type: ignore[attr-defined]
-        if len(found) == chips and all("✓" in _text(chip) for chip in found[1:]):
-            return found
-    return found
+
+    def the_delegations_finished() -> bool:
+        # a type query is empty (never NoMatches) until the strip has built its chips
+        found = list(app.query(AgentChipView))
+        return len(found) == chips and all("✓" in _text(chip) for chip in found[1:])
+
+    # the whole session (three model steps, two delegations) runs under this one wait:
+    # the per-step default is too tight for a loaded runner, the former budget was 16 s
+    await wait_until(pilot, the_delegations_finished, timeout=20.0, what="the delegations finished")
+    return list(app.query(AgentChipView))
 
 
 async def test_console_ctrl_t_shift_t_and_click_change_agent_and_transcript(tmp_path: Path) -> None:
     """AC: ctrl+t/ctrl+shift+t and a click change the selected agent and the transcript."""
     from tests.helpers.fake_models import final_reply, task_call
-    from tests.unit.tui.test_app_harness import make_session, transcript_text
+    from tests.unit.tui.test_app_harness import (
+        make_session,
+        transcript_text,
+        transcript_widget_text,
+    )
 
     from swarmy.tui.app import SwarmyTui
     from swarmy.tui.panels.chat import ChatPanel
@@ -596,7 +612,7 @@ async def test_console_ctrl_t_shift_t_and_click_change_agent_and_transcript(tmp_
     )
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()  # the harness idle wait, never a timed sleep (arch §15.1)
         found = await _drive_until(app, pilot, chips=3)
         state = app.state
         cid1, cid2 = state.delegation_for_tool_call("tc-1"), state.delegation_for_tool_call("tc-2")
@@ -608,10 +624,25 @@ async def test_console_ctrl_t_shift_t_and_click_change_agent_and_transcript(tmp_
         assert state.selected_agent == "orchestrator"
         assert state.selected_delegation == ""
         chat = app.query_one("#panel-chat", ChatPanel)
+        transcript = app.query_one("#chat-log", Transcript)  # mounted; the waits read it
 
         # ctrl+t: the next chip — the transcript follows (worker re-read)
         await pilot.press("ctrl+t")
-        await pilot.pause(0.5)
+
+        def the_first_delegation_selected() -> bool:
+            return (
+                state.selected_agent == "probe_mod"
+                and state.selected_delegation == cid1
+                and chat.target == "probe_mod"
+                and chat.target_label == "probe_mod #1"
+                and state.thread_agent == "probe_mod"
+                and "sub done one" in transcript_widget_text(transcript)
+                and _selected_labels(app) == ["probe_mod #1"]
+            )
+
+        await wait_until(
+            pilot, the_first_delegation_selected, what="ctrl+t selected the first delegation"
+        )
         assert state.selected_agent == "probe_mod"
         assert state.selected_delegation == cid1
         assert chat.target == "probe_mod"
@@ -623,17 +654,49 @@ async def test_console_ctrl_t_shift_t_and_click_change_agent_and_transcript(tmp_
         assert [chip.label for chip in selected] == ["probe_mod #1"]
         # the second delegation of the same type is its own stop
         await pilot.press("ctrl+t")
-        await pilot.pause(0.5)
+
+        def the_second_delegation_selected() -> bool:
+            return (
+                state.selected_delegation == cid2
+                and chat.target_label == "probe_mod #2"
+                and "sub done two" in transcript_widget_text(transcript)
+            )
+
+        await wait_until(
+            pilot, the_second_delegation_selected, what="ctrl+t selected the second delegation"
+        )
         assert state.selected_delegation == cid2
         assert chat.target_label == "probe_mod #2"
         assert "sub done two" in transcript_text(app)
         assert "sub done one" not in transcript_text(app)
         # ctrl+shift+t walks back
         await pilot.press("ctrl+shift+t")
-        await pilot.pause(0.5)
+
+        def the_selection_walked_back_to_the_first() -> bool:
+            # settled (the worker's thread re-read included) before the next key
+            return (
+                state.selected_delegation == cid1
+                and state.thread_agent == "probe_mod"
+                and chat.target_label == "probe_mod #1"
+            )
+
+        await wait_until(
+            pilot, the_selection_walked_back_to_the_first, what="ctrl+shift+t walked back to #1"
+        )
         assert state.selected_delegation == cid1
         await pilot.press("ctrl+shift+t")
-        await pilot.pause(0.5)
+
+        def the_orchestrator_selected() -> bool:
+            return (
+                state.selected_agent == "orchestrator"
+                and chat.target == "orchestrator"
+                and chat.target_label == "orchestrator"
+                and "all done" in transcript_widget_text(transcript)
+            )
+
+        await wait_until(
+            pilot, the_orchestrator_selected, what="ctrl+shift+t returned to the orchestrator"
+        )
         assert state.selected_agent == "orchestrator"
         assert chat.target == "orchestrator"
         assert chat.target_label == "orchestrator"
@@ -642,14 +705,33 @@ async def test_console_ctrl_t_shift_t_and_click_change_agent_and_transcript(tmp_
         strip = app.query_one("#agent-ribbon", AgentStrip)
         assert isinstance(strip, AgentStrip)
         strip.chips[2].post_message(_click(strip.chips[2]))
-        await pilot.pause(0.5)
+
+        def the_clicked_delegation_selected() -> bool:
+            return (
+                state.selected_agent == "probe_mod"
+                and state.selected_delegation == cid2
+                and chat.target_label == "probe_mod #2"
+                and "sub done two" in transcript_widget_text(transcript)
+            )
+
+        await wait_until(
+            pilot, the_clicked_delegation_selected, what="the chip click selected delegation #2"
+        )
         assert state.selected_agent == "probe_mod"
         assert state.selected_delegation == cid2
         assert chat.target_label == "probe_mod #2"
         assert "sub done two" in transcript_text(app)
         # Enter on a task row (InspectAgentRequested carries the call id) → that delegation
         app._on_inspect_agent_requested(InspectAgentRequested("probe_mod", "tc-1"))  # type: ignore[attr-defined]
-        await pilot.pause(0.5)
+
+        def the_task_row_inspected() -> bool:
+            return (
+                state.selected_delegation == cid1
+                and state.thread_agent == "probe_mod"
+                and chat.target_label == "probe_mod #1"
+            )
+
+        await wait_until(pilot, the_task_row_inspected, what="the task row inspected #1")
         assert state.selected_delegation == cid1
         assert state.thread_agent == "probe_mod"
         assert chat.target_label == "probe_mod #1"
@@ -676,11 +758,17 @@ async def test_console_stacked_selection_lands_on_the_chat_tab(tmp_path: Path) -
     )
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()  # the harness idle wait, never a timed sleep (arch §15.1)
         found = await _drive_until(app, pilot, chips=2)
         assert [chip.label for chip in found] == ["orchestrator", "probe_mod #1"]
         await pilot.resize_terminal(99, 40)
-        await pilot.pause(0.3)
+
+        def the_stacked_regime_applied() -> bool:
+            return app.state.layout_mode == "narrow"
+
+        await wait_until(
+            pilot, the_stacked_regime_applied, what="the relayout to the stacked regime"
+        )
         assert app.state.layout_mode == "narrow"
         app.query_one("#chat-log").focus()  # type: ignore[attr-defined]  # digits are text in the input
         await pilot.pause()
@@ -690,7 +778,21 @@ async def test_console_stacked_selection_lands_on_the_chat_tab(tmp_path: Path) -
         assert not is_shown(app.query_one("#chat-column"))
         # ctrl+t from a right-hand tab: the selection lands on the Chat tab
         await pilot.press("ctrl+t")
-        await pilot.pause(0.3)
+
+        def the_selection_landed_on_the_chat_tab() -> bool:
+            # a query is empty (never NoMatches) until the column is mounted
+            chat_column = app.query("#chat-column")
+            return (
+                app.state.active_tab == CHAT_TAB
+                and len(chat_column) == 1
+                and is_shown(chat_column[0])
+                and app.state.selected_agent == "probe_mod"
+                and app.state.thread_agent == "probe_mod"
+            )
+
+        await wait_until(
+            pilot, the_selection_landed_on_the_chat_tab, what="ctrl+t landed on the Chat tab"
+        )
         assert app.state.active_tab == CHAT_TAB
         assert is_shown(app.query_one("#chat-column"))
         assert app.state.selected_agent == "probe_mod"
@@ -706,12 +808,22 @@ async def test_console_stacked_selection_lands_on_the_chat_tab(tmp_path: Path) -
         strip = app.query_one("#agent-ribbon", AgentStrip)
         assert isinstance(strip, AgentStrip)
         strip.chips[0].post_message(_click(strip.chips[0]))
-        await pilot.pause(0.3)
+
+        def the_click_landed_on_the_chat_tab() -> bool:
+            return app.state.active_tab == CHAT_TAB and app.state.selected_agent == "orchestrator"
+
+        await wait_until(
+            pilot, the_click_landed_on_the_chat_tab, what="the chip click landed on the Chat tab"
+        )
         assert app.state.active_tab == CHAT_TAB
         assert app.state.selected_agent == "orchestrator"
         # wide again: the strip stays on the selected chip, the Chat tab leaves the strip
         await pilot.resize_terminal(120, 44)
-        await pilot.pause(0.3)
+
+        def the_wide_regime_applied() -> bool:
+            return app.state.layout_mode == "wide" and _selected_labels(app) == ["orchestrator"]
+
+        await wait_until(pilot, the_wide_regime_applied, what="the relayout to the wide regime")
         assert app.state.layout_mode == "wide"
         selected = list(app.query("#agent-ribbon .agent-chip.-selected"))
         assert [chip.label for chip in selected] == ["orchestrator"]
@@ -723,7 +835,11 @@ async def test_console_resume_falls_back_to_orchestrator_without_error(
 ) -> None:
     """AC: a selected finished delegation that vanished after a resume → orchestrator, no error."""
     from tests.helpers.fake_models import final_reply, task_call
-    from tests.unit.tui.test_app_harness import make_session, transcript_text
+    from tests.unit.tui.test_app_harness import (
+        make_session,
+        transcript_text,
+        transcript_widget_text,
+    )
 
     from swarmy.tui.app import SwarmyTui
     from swarmy.tui.panels.chat import ChatPanel
@@ -741,13 +857,22 @@ async def test_console_resume_falls_back_to_orchestrator_without_error(
     )
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()  # the harness idle wait, never a timed sleep (arch §15.1)
         await _drive_until(app, pilot, chips=2)
         state = app.state
         cid = state.delegation_for_tool_call("fc-1")
         assert cid
+        transcript = app.query_one("#chat-log", Transcript)  # mounted; the waits read it
         app._inspect_agent("probe_mod", cid)  # type: ignore[attr-defined]
-        await pilot.pause(0.5)
+
+        def the_delegation_inspected() -> bool:
+            return (
+                state.selected_delegation == cid
+                and state.thread_agent == "probe_mod"
+                and "probe done" in transcript_widget_text(transcript)
+            )
+
+        await wait_until(pilot, the_delegation_inspected, what="the delegation's thread loaded")
         assert state.selected_delegation == cid
         assert state.thread_agent == "probe_mod"
         assert "probe done" in transcript_text(app)
@@ -761,10 +886,28 @@ async def test_console_resume_falls_back_to_orchestrator_without_error(
         state.subagent_transcripts.clear()
         await state.refresh()
         app.refresh_panels()  # type: ignore[attr-defined]
-        await pilot.pause(0.5)
+        chat = app.query_one("#panel-chat", ChatPanel)
+
+        def the_selection_fell_back_to_the_orchestrator() -> bool:
+            # the transcript is repainted after the re-read: wait for the old thread to go
+            return (
+                state.selected_agent == "orchestrator"
+                and state.selected_delegation == ""
+                and chat.target == "orchestrator"
+                and chat.target_label == "orchestrator"
+                and state.thread_agent == "orchestrator"
+                and _selected_labels(app) == ["orchestrator"]
+                and "done" in transcript_widget_text(transcript)
+                and "probe done" not in transcript_widget_text(transcript)
+            )
+
+        await wait_until(
+            pilot,
+            the_selection_fell_back_to_the_orchestrator,
+            what="the vanished selection fell back to the orchestrator",
+        )
         assert state.selected_agent == "orchestrator"
         assert state.selected_delegation == ""
-        chat = app.query_one("#panel-chat", ChatPanel)
         assert chat.target == "orchestrator"
         assert chat.target_label == "orchestrator"
         assert state.thread_agent == "orchestrator"

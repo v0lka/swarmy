@@ -14,6 +14,7 @@ import asyncio
 from typing import TYPE_CHECKING
 
 import pytest
+from tests.helpers.textual import wait_until
 from tests.unit.tui.test_app_harness import (
     GatedModel,
     make_session,
@@ -107,7 +108,7 @@ async def test_wide_terminal_two_columns_with_header_and_footer(tmp_path: Path) 
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             assert app.state.layout_mode == "wide"
             assert app.query_one("#body").classes == {"-wide"}
             assert {"-wide", "-tall"} <= app.screen.classes
@@ -148,7 +149,7 @@ async def test_narrow_terminal_stacks_with_the_chat_tab_first(tmp_path: Path) ->
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(99, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             assert app.state.layout_mode == "narrow"
             assert app.query_one("#body").classes == {"-narrow", "-stacked", "-chat"}
             assert {"-narrow", "-tall"} <= app.screen.classes
@@ -175,7 +176,7 @@ async def test_short_terminal_stacks_even_when_wide(tmp_path: Path) -> None:
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 23)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             assert app.state.layout_mode == "short"
             assert app.query_one("#body").classes == {"-short", "-stacked", "-chat"}
             assert {"-wide", "-short"} <= app.screen.classes
@@ -193,7 +194,7 @@ async def test_selecting_a_right_tab_in_the_stacked_layout(tmp_path: Path) -> No
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(99, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             await pilot.press("3")  # Findings: the digit shows its tab and focuses its table
             await pilot.pause()
             assert app.state.active_tab == "panel-findings"
@@ -238,7 +239,7 @@ async def test_right_tabs_follow_the_approved_order_and_digits_open_them(tmp_pat
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             assert _tabs(app) == RIGHT_TABS
             assert [tab.label_text for tab in app.query_one("#tabs", Tabs).query(Tab)] == [
                 TAB_LABELS[tab_id] for tab_id in RIGHT_TABS
@@ -275,7 +276,7 @@ async def test_resize_round_trip_keeps_tab_agent_and_draft(tmp_path: Path) -> No
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             app.state.subagent_transcripts["probe_mod"] = ["task: probe", "done"]
             app.refresh_panels()
             # the operator's choices: the Findings tab, a subagent transcript, a draft
@@ -299,7 +300,7 @@ async def test_resize_round_trip_keeps_tab_agent_and_draft(tmp_path: Path) -> No
             assert chat_input.text == "half typed"  # the draft survived the target switch
 
             await pilot.resize_terminal(99, 40)
-            await pilot.pause(0.3)
+            await pilot.pause()
             assert app.state.layout_mode == "narrow"
             assert _tabs(app) == ALL_TABS
             # the active tab is preserved: Findings stays active in the strip
@@ -315,7 +316,7 @@ async def test_resize_round_trip_keeps_tab_agent_and_draft(tmp_path: Path) -> No
 
             # back wide: the chat column returns, the right block keeps Findings
             await pilot.resize_terminal(140, 40)
-            await pilot.pause(0.3)
+            await pilot.pause()
             assert app.state.layout_mode == "wide"
             assert _tabs(app) == RIGHT_TABS
             assert _shown(app, "#chat-column")
@@ -326,17 +327,17 @@ async def test_resize_round_trip_keeps_tab_agent_and_draft(tmp_path: Path) -> No
             # Chat chosen in the stacked layout, then wide, then stacked again:
             # the Chat tab is active again — the choice survived the round trip
             await pilot.resize_terminal(99, 40)
-            await pilot.pause(0.3)
+            await pilot.pause()
             await pilot.press("1")
             await pilot.pause()
             assert app.state.active_tab == CHAT_TAB
             await pilot.resize_terminal(140, 40)
-            await pilot.pause(0.3)
+            await pilot.pause()
             assert app.state.active_tab == CHAT_TAB  # remembered while wide
             assert _shown(app, "#chat-column")
             assert app.query_one("#switcher", ContentSwitcher).current == "panel-findings"
             await pilot.resize_terminal(140, 23)
-            await pilot.pause(0.3)
+            await pilot.pause()
             assert app.state.layout_mode == "short"
             assert app.query_one("#tabs", Tabs).active == CHAT_TAB
             assert _shown(app, "#chat-column")
@@ -351,7 +352,7 @@ async def test_tab_click_in_the_strip_records_the_choice(tmp_path: Path) -> None
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             app.query_one(
                 "#tabs", Tabs
             ).active = "panel-trees"  # the Tabs widget posts TabActivated
@@ -370,14 +371,19 @@ async def test_rapid_resizes_do_not_interleave(tmp_path: Path) -> None:
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             for size in ((99, 40), (140, 40), (140, 23), (99, 23), (120, 44)):
                 await pilot.resize_terminal(*size)
-            await pilot.pause(0.5)
-            assert app.state.layout_mode == "wide"
-            assert _tabs(app) == RIGHT_TABS
-            assert _shown(app, "#chat-column")
-            assert _shown(app, "#right-block")
+            await wait_until(
+                pilot,
+                lambda: (
+                    app.state.layout_mode == "wide"
+                    and _tabs(app) == RIGHT_TABS
+                    and _shown(app, "#chat-column")
+                    and _shown(app, "#right-block")
+                ),
+                what="the resize burst settled on the wide regime",
+            )
             assert app._dom_mode == "wide"
     finally:
         await session.close()
@@ -402,48 +408,53 @@ async def test_worker_serves_batches_across_resizes(tmp_path: Path) -> None:
     app = SwarmyTui(session, opening_goal="run the probe")
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.4)
+            await pilot.pause()
             runtime = session.runtime
             assert runtime is not None
-            assert runtime.active_calls == 1  # the step is inside the model
+            await wait_until(
+                pilot, lambda: runtime.active_calls == 1, what="the step entered the model"
+            )
             await pilot.resize_terminal(99, 40)
-            await pilot.pause(0.2)
+            await pilot.pause()
             app.select_tab(CHAT_TAB)  # stacked: Chat hides the right block (Activity)
             await pilot.pause()
             await _publish_endpoint_event(app)
-            await pilot.pause(0.3)
+            activity = app.query_one("#activity-log", RichLog)
+            # the worker folds the event into the feed (so the backlog below is real)…
+            await wait_until(
+                pilot,
+                lambda: any(item.type == "EndpointsDiscovered" for item in app.state.feed),
+                what="the mid-step event reached the feed",
+            )
             # Stacked with Chat active, the Activity tab is hidden: the dirty-tab
             # model paints nothing there — the event waits as a stale flag, and
             # activating the tab renders the backlog exactly once.
             # (the log keeps its pre-resize content; the new event is simply not appended)
-            assert (
-                richlog_text(app.query_one("#activity-log", RichLog)).count("EndpointsDiscovered")
-                == 0
-            )
+            assert richlog_text(activity).count("EndpointsDiscovered") == 0
             app.select_tab("panel-activity")  # the Activity tab (the input owns the digits)
-            await pilot.pause()
-            assert (
-                richlog_text(app.query_one("#activity-log", RichLog)).count("EndpointsDiscovered")
-                == 1
+            await wait_until(
+                pilot,
+                lambda: richlog_text(activity).count("EndpointsDiscovered") == 1,
+                what="the hidden tab's backlog rendered once",
             )
             assert runtime.active_calls == 1  # the resize did not disturb the step
             await pilot.resize_terminal(140, 40)
-            await pilot.pause(0.2)
+            await pilot.pause()
             await _publish_endpoint_event(app)
-            await pilot.pause(0.3)
-            assert (
-                richlog_text(app.query_one("#activity-log", RichLog)).count("EndpointsDiscovered")
-                == 2
+            await wait_until(
+                pilot,
+                lambda: richlog_text(activity).count("EndpointsDiscovered") == 2,
+                what="the second event reached the relaid-out activity log",
             )
             assert runtime.active_calls == 1
             gate.set()
-            for _ in range(40):
-                if "ack: after the resize" in transcript_text(app):
-                    break
-                await pilot.pause(0.1)
-            assert "ack: after the resize" in transcript_text(app)
-            assert runtime.active_calls == 0
-            assert "turn complete" in status_text(app)
+            await wait_until(
+                pilot,
+                lambda: runtime.active_calls == 0,
+                lambda: "ack: after the resize" in transcript_text(app),
+                lambda: "turn complete" in status_text(app),
+                what="the step completed across the resizes",
+            )
     finally:
         await session.close()
 
@@ -460,13 +471,21 @@ async def test_completion_toast_once_per_turn_in_the_stacked_layout(
     monkeypatch.setattr(app, "notify", lambda message, **kwargs: toasts.append(str(message)))
     try:
         async with app.run_test(size=(99, 40)) as pilot:
-            for _ in range(40):
-                if "turn complete" in status_text(app):
-                    break
-                await pilot.pause(0.1)
-            assert "turn complete" in status_text(app)
+            await wait_until(
+                pilot, lambda: "turn complete" in status_text(app), what="the turn completed"
+            )
             assert app.state.turns_completed == 1
-            await pilot.pause(1.0)  # ~5 more ticks: no toast storm
+            # five more liveness ticks must not re-toast: counted, not slept through
+            ticks = {"n": 0}
+            original_tick = app._refresh_status_bar
+
+            def counting_tick() -> None:
+                ticks["n"] += 1
+                original_tick()
+
+            # ``_tick`` looks the status-bar repaint up on ``self`` at each firing
+            monkeypatch.setattr(app, "_refresh_status_bar", counting_tick)
+            await wait_until(pilot, lambda: ticks["n"] >= 5, what="five liveness ticks passed")
             completions = [t for t in toasts if "turn complete" in t]
             assert completions == ["Orchestrator turn complete — nothing pending"]
     finally:
@@ -484,7 +503,7 @@ async def test_tab_cycles_input_agents_tabs_active_panel(tmp_path: Path) -> None
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             assert _focused_id(app) == "chat-log"  # the transcript opens focused
             await pilot.press("tab")
             await pilot.pause()
@@ -523,7 +542,7 @@ async def test_tab_cycles_input_agents_tabs_active_panel(tmp_path: Path) -> None
             assert _focused_id(app) == "tabs"
             # stacked with Chat active: the transcript is the active panel's stop
             await pilot.resize_terminal(99, 40)
-            await pilot.pause(0.3)
+            await pilot.pause()
             await pilot.press("1")  # the Chat tab (the digit works from the strip too)
             await pilot.pause()
             assert app.state.active_tab == CHAT_TAB
@@ -551,7 +570,7 @@ async def test_global_keys_work_while_typing_in_the_chat_input(tmp_path: Path) -
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             app.state.subagent_transcripts["probe_mod"] = ["task: probe"]
             app.refresh_panels()
             chat_input = app.query_one("#chat-input", ChatInput)
@@ -606,7 +625,7 @@ async def test_ctrl_arrow_tabs_wrap_within_the_regime(tmp_path: Path) -> None:
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             await pilot.press("2")  # Activity, the first right tab
             await pilot.pause()
             await pilot.press("ctrl+left")
@@ -617,7 +636,7 @@ async def test_ctrl_arrow_tabs_wrap_within_the_regime(tmp_path: Path) -> None:
             assert app.state.active_tab == "panel-activity"
             # stacked: the cycle includes the Chat tab
             await pilot.resize_terminal(99, 40)
-            await pilot.pause(0.3)
+            await pilot.pause()
             await pilot.press("ctrl+left")
             await pilot.pause()
             assert app.state.active_tab == CHAT_TAB
@@ -637,7 +656,7 @@ async def test_agent_chips_click_and_ribbon_arrows(tmp_path: Path) -> None:
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             app.state.subagent_transcripts["probe_mod"] = ["task: probe"]
             app.refresh_panels()
             await pilot.pause()
@@ -681,10 +700,10 @@ async def test_quit_works_from_the_stacked_layout(tmp_path: Path) -> None:
     session = await make_session(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(99, 40)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         assert app.state.layout_mode == "narrow"
         await pilot.press("ctrl+q")
-        await pilot.pause(0.3)
+        await pilot.pause()
     assert app.return_code == 0
     assert app._status_timer is None
     await session.close()

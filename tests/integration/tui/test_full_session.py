@@ -35,6 +35,7 @@ from swarmy.tui.panels.findings import FindingsPanel
 from swarmy.tui.state import CHAT_TAB
 from tests.helpers.agent_modules import crawler_prompt, make_module, verifier_prompt
 from tests.helpers.fake_models import ScriptedChatModel, final_reply
+from tests.helpers.textual import wait_until
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -194,16 +195,22 @@ async def test_full_session_driven_from_the_tui(tmp_path: Path, e2e_session: Ses
     session = e2e_session
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
+        reader = session.reader
+        assert reader is not None
 
         # 1. The operator opens the engagement through the CHAT PANEL.
         await pilot.press("1")  # focus the chat input (priority digit binding)
         app.query_one("#chat-input", ChatInput).text = "probe the target"
         await pilot.press("enter")
-        await pilot.pause(3.0)
 
-        reader = session.reader
-        assert reader is not None
+        async def the_swarm_reached_the_gate() -> bool:
+            # the crawler hit the real echo target, and the verify gate interrupted
+            return (
+                bool(await reader.by_type("EndpointsDiscovered")) and len(app.state.approvals) == 1
+            )
+
+        await wait_until(pilot, the_swarm_reached_the_gate, what="the swarm reached the gate")
         discovered = await reader.by_type("EndpointsDiscovered")
         assert discovered != []  # the crawler hit the real echo target
 
@@ -213,6 +220,7 @@ async def test_full_session_driven_from_the_tui(tmp_path: Path, e2e_session: Ses
         app.select_tab("panel-approvals")
         approvals = app.query_one("#panel-approvals", ApprovalsPanel)
         table = approvals.query_one("#approval-table", DataTable)
+        await wait_until(pilot, lambda: table.row_count == 1, what="the approval queue rendered")
         assert table.row_count == 1
         pending = app.state.approvals[0]
         assert pending.tool == "e2e_verifier_probe"
@@ -234,7 +242,18 @@ async def test_full_session_driven_from_the_tui(tmp_path: Path, e2e_session: Ses
         assert "e2e_verifier_probe" in str(card.border_title)
         assert app.focused is card.query_one("#btn-approve", Button)
         await pilot.press("enter")  # Approve on the card
-        await pilot.pause(4.0)
+
+        async def the_policy_chain_ran_out() -> bool:
+            # three delegations completed (the third re-entered the interrupted
+            # task node on resume) and the console's queue drained
+            return (
+                not card.display
+                and table.row_count == 0
+                and len(await reader.by_type("TaskCompleted")) == 3
+                and len(await reader.by_type("TaskRequested")) == 4
+            )
+
+        await wait_until(pilot, the_policy_chain_ran_out, what="the policy chain ran out")
         assert not card.display  # the card hid with the queue
 
         # The decision resumed exactly one interrupt; the policy chain
@@ -250,6 +269,7 @@ async def test_full_session_driven_from_the_tui(tmp_path: Path, e2e_session: Ses
         app.select_tab("panel-findings")  # shown tabs only render (dirty-tab model)
         findings_panel = app.query_one("#panel-findings", FindingsPanel)
         rows = findings_panel.query_one("#finding-table", DataTable)
+        await wait_until(pilot, lambda: rows.row_count == 1, what="the findings table rendered")
         assert rows.row_count == 1
         memory = session.memory
         assert memory is not None

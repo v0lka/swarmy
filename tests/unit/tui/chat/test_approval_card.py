@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from pydantic import ValidationError
+from tests.helpers.textual import wait_until
 from tests.unit.tui.test_app_harness import (
     SECRET_VALUE,
     _session_with_pending_interrupt,
@@ -274,8 +275,11 @@ async def test_approve_button_is_the_landing_target(tmp_path: Path) -> None:
             card = app.query_one(ApprovalCard)
             state.approvals = (approval("r1"),)
             card.refresh_state(state, view)
-            await pilot.pause()
-            await pilot.pause()  # the post-mount disarm of the args toggle
+            await wait_until(
+                pilot,
+                lambda: card.query_one(CollapsibleTitle).can_focus is False,
+                what="the post-mount disarm of the args toggle",
+            )
             assert card.query_one(CollapsibleTitle).can_focus is False
             target = first_focusable(card)
             assert target is not None
@@ -299,15 +303,28 @@ async def test_approve_and_reject_post_the_head_and_go_busy_until_settled(
             card.refresh_state(state, view)
             await pilot.pause()
             approve = card.query_one("#btn-approve", Button)
+            edit = card.query_one("#btn-edit", Button)
+            reject = card.query_one("#btn-reject", Button)
             approve.press()
-            await pilot.pause()
+
+            def the_approve_press_went_busy() -> bool:
+                return (
+                    [(d.request_id, d.decision) for d in app.decisions] == [("r1", "approve")]
+                    and card.busy
+                    and approve.disabled
+                    and edit.disabled
+                    and reject.disabled
+                )
+
+            await wait_until(pilot, the_approve_press_went_busy, what="the approve press went busy")
             assert [(d.request_id, d.decision) for d in app.decisions] == [("r1", "approve")]
             assert card.busy
             assert approve.disabled
-            assert card.query_one("#btn-edit", Button).disabled
-            assert card.query_one("#btn-reject", Button).disabled
+            assert edit.disabled
+            assert reject.disabled
             # A repeated press (disabled → no-op) and a Pressed already in the
-            # pump (key repeat racing the handler) both post nothing.
+            # pump (key repeat racing the handler) both post nothing: the idle
+            # wait processes that Pressed, then the count is checked.
             approve.press()
             card.on_button_pressed(Button.Pressed(approve))
             await pilot.pause()
@@ -315,7 +332,7 @@ async def test_approve_and_reject_post_the_head_and_go_busy_until_settled(
             card.settle()  # the app served it (or failed it): input again
             assert not card.busy
             assert not approve.disabled
-            card.query_one("#btn-reject", Button).press()
+            reject.press()
             await pilot.pause()
             assert [(d.request_id, d.decision) for d in app.decisions] == [
                 ("r1", "approve"),
@@ -341,14 +358,22 @@ async def test_edit_with_invalid_json_keeps_the_card_and_shows_the_error(
             await pilot.pause()
             assert not card.query_one("#approval-edit-area").has_class("-open")
             card.query_one("#btn-edit", Button).press()
-            await pilot.pause()
+            await wait_until(
+                pilot,
+                lambda: card.query_one("#approval-edit-area").has_class("-open"),
+                what="the edit form opened",
+            )
             editor = card.query_one("#approval-edit-args", TextArea)
             assert card.query_one("#approval-edit-area").has_class("-open")
             assert '"ping"' in editor.text  # prefilled from the sanitized digest
             assert app.focused is editor  # typing starts at once
             editor.text = "{not valid json"
             card.query_one("#btn-edit-save", Button).press()
-            await pilot.pause()
+            await wait_until(
+                pilot,
+                lambda: "not valid JSON" in static_text(card.query_one("#approval-error", Static)),
+                what="the invalid JSON was refused",
+            )
             assert app.decisions == []  # nothing left the card
             assert "not valid JSON" in static_text(card.query_one("#approval-error", Static))
             assert card.display
@@ -356,11 +381,19 @@ async def test_edit_with_invalid_json_keeps_the_card_and_shows_the_error(
             assert card.query_one("#approval-edit-area").has_class("-open")  # form stays
             editor.text = '["not", "an", "object"]'
             card.query_one("#btn-edit-save", Button).press()
-            await pilot.pause()
+            await wait_until(
+                pilot,
+                lambda: "JSON object" in static_text(card.query_one("#approval-error", Static)),
+                what="the non-object JSON was refused",
+            )
             assert app.decisions == []
             assert "JSON object" in static_text(card.query_one("#approval-error", Static))
             card.query_one("#btn-cancel", Button).press()
-            await pilot.pause()
+            await wait_until(
+                pilot,
+                lambda: not card.query_one("#approval-edit-area").has_class("-open"),
+                what="the edit form closed",
+            )
             assert not card.query_one("#approval-edit-area").has_class("-open")
             assert "not valid JSON" not in static_text(card.query_one("#approval-error", Static))
     finally:
@@ -380,13 +413,21 @@ async def test_edit_with_valid_json_posts_edit_with_the_edited_args(tmp_path: Pa
             card.refresh_state(state, view)
             await pilot.pause()
             card.query_one("#btn-edit", Button).press()
-            await pilot.pause()
+            await wait_until(
+                pilot,
+                lambda: card.query_one("#approval-edit-area").has_class("-open"),
+                what="the edit form opened",
+            )
             editor = card.query_one("#approval-edit-args", TextArea)
             editor.text = (
                 '{"message": "edited-by-operator", "headers": {"X-A": "b"}, "refs": [1, 2]}'
             )
             card.query_one("#btn-edit-save", Button).press()
-            await pilot.pause()
+            await wait_until(
+                pilot,
+                lambda: len(app.decisions) == 1 and card.busy,
+                what="the edit decision was posted and the card went busy",
+            )
             assert len(app.decisions) == 1
             decision = app.decisions[0]
             assert decision.decision == "edit"
@@ -406,7 +447,13 @@ async def test_edit_with_valid_json_posts_edit_with_the_edited_args(tmp_path: Pa
             card.refresh_state(state, view)
             assert card.query_one("#approval-args", Collapsible).title == ARGS_TITLE_TRUNCATED
             card.query_one("#btn-edit", Button).press()
-            await pilot.pause()
+            await wait_until(
+                pilot,
+                lambda: (
+                    "edit unavailable" in static_text(card.query_one("#approval-error", Static))
+                ),
+                what="Edit was refused for the truncated digest",
+            )
             assert not card.query_one("#approval-edit-area").has_class("-open")
             assert "edit unavailable" in static_text(card.query_one("#approval-error", Static))
     finally:
@@ -448,7 +495,14 @@ async def test_edit_is_refused_when_the_digest_does_not_round_trip(tmp_path: Pat
             await pilot.pause()
             assert card.query_one("#approval-args", Collapsible).title == ARGS_TITLE_TRUNCATED
             card.query_one("#btn-edit", Button).press()
-            await pilot.pause()
+            await wait_until(
+                pilot,
+                lambda: (
+                    " ".join(static_text(card.query_one("#approval-error", Static)).split())
+                    == EDIT_REFUSED
+                ),
+                what="Edit was refused for the non-round-tripping digest",
+            )
             assert not card.query_one("#approval-edit-area").has_class("-open")
             assert " ".join(static_text(card.query_one("#approval-error", Static)).split()) == (
                 EDIT_REFUSED
@@ -518,11 +572,11 @@ async def _run_gated_probe(app: SwarmyTui, pilot: Pilot) -> str:
     app.query_one("#chat-input", ChatInput).text = "run the gated probe"
     await pilot.press("enter")
     table = app.query_one("#approval-table", DataTable)
-    for _ in range(50):  # the step returns with the interrupt → the queue fills
-        await pilot.pause(0.2)
-        if table.row_count:
-            return str(next(iter(table.rows)).value)
-    raise AssertionError("the gated probe never produced an approval")
+    # the step returns with the interrupt → the queue fills
+    await wait_until(
+        pilot, lambda: table.row_count == 1, what="the gated probe queued its approval"
+    )
+    return str(next(iter(table.rows)).value)
 
 
 async def test_card_is_pinned_above_the_input_and_hidden_when_the_queue_empties(
@@ -532,14 +586,20 @@ async def test_card_is_pinned_above_the_input_and_hidden_when_the_queue_empties(
     session = await make_session(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         card = app.query_one(ApprovalCard)
         chat_input = app.query_one("#chat-input", ChatInput)
         transcript = app.query_one("#chat-log")
         assert not card.display  # empty queue: nothing pinned
         app.state.approvals = (approval("r1"),)
         app.refresh_panels()
-        await pilot.pause()
+
+        def the_card_is_pinned_and_laid_out() -> bool:
+            return card.display and app._is_shown(card) and card.region.height >= 5
+
+        await wait_until(
+            pilot, the_card_is_pinned_and_laid_out, what="the card pinned and laid out"
+        )
         assert card.display
         assert app._is_shown(card)
         assert transcript.region.y <= card.region.y
@@ -547,7 +607,7 @@ async def test_card_is_pinned_above_the_input_and_hidden_when_the_queue_empties(
         assert card.region.height >= 5  # title + details + args + buttons are on screen
         app.state.approvals = ()
         app.refresh_panels()
-        await pilot.pause()
+        await wait_until(pilot, lambda: not card.display, what="the card hid on the empty queue")
         assert not card.display
     await session.close()
 
@@ -557,10 +617,12 @@ async def test_enter_on_the_approvals_row_approves_through_the_card(tmp_path: Pa
     session = await _session_with_pending_interrupt(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         request_id = await _run_gated_probe(app, pilot)
         card = app.query_one(ApprovalCard)
         table = app.query_one("#approval-table", DataTable)
+        reader = session.reader
+        assert reader is not None
         assert card.display
         assert card.head_request_id == request_id
         assert "approval 1 of 1 pending" in title_text(card)
@@ -573,13 +635,21 @@ async def test_enter_on_the_approvals_row_approves_through_the_card(tmp_path: Pa
         assert app.state.active_tab == CHAT_TAB
         assert app.focused is card.query_one("#btn-approve", Button)
         await pilot.press("enter")  # Approve
-        await pilot.pause(1.5)
+
+        async def the_approved_probe_completed() -> bool:
+            # the console's queue is a pulled snapshot: wait for the journal too
+            return (
+                not card.busy
+                and not card.display
+                and table.row_count == 0
+                and len(await reader.by_type("TaskCompleted")) == 1
+            )
+
+        await wait_until(pilot, the_approved_probe_completed, what="the approved probe completed")
         assert not card.busy
         assert not card.display  # the FIFO drained → the card hides
         assert app.focused is app.query_one("#chat-input", ChatInput)  # the focus is parked
         assert table.row_count == 0
-        reader = session.reader
-        assert reader is not None
         decisions = await reader.by_type("OperatorDecision")
         assert [d.payload.decision for d in decisions] == ["approve"]
         assert len(await reader.by_type("TaskCompleted")) == 1
@@ -599,7 +669,7 @@ async def test_the_session_digest_parses_into_the_headline_and_the_edit_form(
     session = await _session_with_pending_interrupt(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         await _run_gated_probe(app, pilot)
         card = app.query_one(ApprovalCard)
         assert card.item is not None
@@ -610,11 +680,15 @@ async def test_the_session_digest_parses_into_the_headline_and_the_edit_form(
         editor = card.query_one("#approval-edit-args", TextArea)
         assert json.loads(editor.text) == {"message": "ping"}  # the real arguments
         editor.text = '{"message": "pong"}'
-        card.query_one("#btn-edit-save", Button).press()
-        await pilot.pause(1.5)
-        assert not card.display
         reader = session.reader
         assert reader is not None
+        card.query_one("#btn-edit-save", Button).press()
+
+        async def the_edited_probe_completed() -> bool:
+            return not card.display and len(await reader.by_type("TaskCompleted")) == 1
+
+        await wait_until(pilot, the_edited_probe_completed, what="the edited probe completed")
+        assert not card.display
         decisions = await reader.by_type("OperatorDecision")
         assert [d.payload.decision for d in decisions] == ["edit"]
         assert decisions[0].payload.edited_args_digest == '{"message": "pong"}'
@@ -637,7 +711,7 @@ async def test_double_enter_on_approve_submits_once(
 
     monkeypatch.setattr(app.view, "submit_decision", counting)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         await _run_gated_probe(app, pilot)
         card = app.query_one(ApprovalCard)
         request_id = card.head_request_id
@@ -646,10 +720,18 @@ async def test_double_enter_on_approve_submits_once(
         assert app.focused is card.query_one("#btn-approve", Button)
         await pilot.press("enter")
         await pilot.press("enter")  # the repeat arrives while the first is in flight
-        await pilot.pause(1.5)
-        assert calls == [(request_id, "approve")]  # exactly one submission
         reader = session.reader
         assert reader is not None
+
+        async def the_one_decision_settled() -> bool:
+            return (
+                not card.display
+                and calls == [(request_id, "approve")]
+                and len(await reader.by_type("TaskCompleted")) == 1
+            )
+
+        await wait_until(pilot, the_one_decision_settled, what="the one decision settled")
+        assert calls == [(request_id, "approve")]  # exactly one submission
         decisions = await reader.by_type("OperatorDecision")
         assert [d.payload.decision for d in decisions] == ["approve"]  # one journaled decision
         assert not card.display
@@ -668,11 +750,18 @@ async def test_stale_card_decision_warns_and_resyncs(
 
     monkeypatch.setattr(app.view, "submit_decision", stale)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         request_id = await _run_gated_probe(app, pilot)
         card = app.query_one(ApprovalCard)
         card.query_one("#btn-approve", Button).press()
-        await pilot.pause(0.5)
+
+        def the_stale_decision_settled() -> bool:
+            return not card.busy and any(
+                severity == "warning" and "already resolved" in message
+                for severity, message in toasts
+            )
+
+        await wait_until(pilot, the_stale_decision_settled, what="the stale decision settled")
         stale_toasts = [
             message
             for severity, message in toasts
@@ -698,11 +787,17 @@ async def test_failed_submit_settles_the_card_for_a_retry(
 
     monkeypatch.setattr(app.view, "submit_decision", boom)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         await _run_gated_probe(app, pilot)
         card = app.query_one(ApprovalCard)
         card.query_one("#btn-reject", Button).press()
-        await pilot.pause(0.5)
+
+        def the_failed_submit_settled() -> bool:
+            return not card.busy and any(
+                "resume exploded" in str(error) for error in app.state.system_errors
+            )
+
+        await wait_until(pilot, the_failed_submit_settled, what="the failed submit settled")
         assert any("resume exploded" in str(error) for error in app.state.system_errors)
         assert not card.busy
         assert not card.query_one("#btn-approve", Button).disabled
@@ -717,7 +812,7 @@ async def test_arrival_toast_fires_once_per_new_request(
     session = await _session_with_pending_interrupt(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         assert toasts == []  # mount: the baseline is set silently
         await _run_gated_probe(app, pilot)
         warnings = [message for severity, message in toasts if severity == "warning"]
@@ -726,7 +821,7 @@ async def test_arrival_toast_fires_once_per_new_request(
         assert "approval requested" in warnings[0]
         for _ in range(3):  # idle repaints never re-announce the same request
             app.refresh_panels()
-            await pilot.pause(0.1)
+            await pilot.pause()  # the repaint's messages drained, then the count is read
         assert len([1 for severity, _ in toasts if severity == "warning"]) == 1
     await session.close()
 
@@ -736,7 +831,7 @@ async def test_tab_walks_the_card_controls_and_wraps_to_the_input(tmp_path: Path
     session = await make_session(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         app.state.approvals = (approval("r1"),)
         app.refresh_panels()
         await pilot.pause()
@@ -762,7 +857,7 @@ async def test_card_is_the_last_focus_stop_while_pending(tmp_path: Path) -> None
     session = await make_session(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         idle = [widget.id for widget in app._focus_stops()]
         assert idle[:4] == ["chat-input", "agent-ribbon", "tabs", "delegation-table"]
         assert not any(widget_id and widget_id.startswith("btn-") for widget_id in idle)

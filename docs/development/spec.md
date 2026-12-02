@@ -1,7 +1,7 @@
 # swarmy — development specification
 
-- **Version:** 0.3-draft
-- **Status:** primary specification, drawn up following a research session; 0.2 — open questions resolved by the operator, decisions D17–D21 (§13–§14); 0.3 — test coverage thresholds introduced (D22, §11)
+- **Version:** 0.6-draft
+- **Status:** primary specification, drawn up following a research session; 0.2 — open questions resolved by the operator, decisions D17–D21 (§13–§14); 0.3 — test coverage thresholds introduced (D22, §11); 0.4 — review waves, decisions D23–D40 (§13.1–§13.2); 0.5 — operator feedback after v0.1, decisions D41–D49 (§13.3); 0.6 — MCP servers from the session config, D50 (§13.3)
 - **Date:** 2026-11-25
 - **Languages:** English (documentation, code, identifiers, CLI, UI)
 
@@ -37,7 +37,8 @@ building deep attack trees from found vulnerabilities, etc.
 ### 1.4. Out of scope for v0.1 (post-MVP: §12.3 below; roadmap §14)
 
 gRPC tools; vector (semantic) search in memory; Docker execution sandbox; integration
-with external proxies (Burp/mitm); headless mode without TUI; automatic attack-tree
+with external proxies (Burp/mitm); a headless CLI mode without TUI (the demo-only driver
+`scripts/run/headless_run.py` of `demos/` is not a CLI mode); automatic attack-tree
 correlation engine; multi-user modes; background delegations — a delegation outliving
 the operator's turn (D47: nudges reach a running delegation from v0.1 on, the
 orchestrator keeps waiting for the `task()` result).
@@ -89,12 +90,13 @@ everything ─ Note / Fact (free facts with tags)
 │     module loader · report generator                       │
 ├────────────────────────────────────────────────────────────┤
 │ L0  Harness: deepagents (LangChain + LangGraph)            │
-│     subagents · HITL interrupt · skills · MCP · context    │
+│     subagents · HITL interrupt · skills · context          │
 └────────────────────────────────────────────────────────────┘
 ```
 
 L0 **is not forked**: it is used as a dependency and extended through documented points
-(middleware, the SubAgent dict, skills paths, `interrupt_on`, `response_format`, backends).
+(middleware, the SubAgent dict, skills paths, `interrupt_on`, `response_format`, backends,
+and the `tools=` parameter that carries the D50 MCP tools into the orchestrator toolset).
 
 ### 3.2. Process and components
 
@@ -106,7 +108,7 @@ One Python process (in-process, asyncio). Components:
 - **ToolRegistry** — platform tools + module tools, name-collision check;
 - **GuardrailPipeline** — pre-tool-call middleware: three layers of rules + the LLM judge hook;
 - **ModuleLoader** — scanning `agents/`, manifest validation, assembly of SubAgent dicts;
-- **Session** — the session object (composition root): open/resume/close lifecycle, owns all the components above; the session config is a separate schema `SessionConfig` (target, scope, strictness profile, limits; the canonical definition is architecture.md §2.2–§2.3).
+- **Session** — the session object (composition root): open/resume/close lifecycle, owns all the components above; the session config is a separate schema `SessionConfig` (target, scope, strictness profile, limits; the canonical definition is architecture.md §12.1–§12.2, the component table — §2.3).
 
 ### 3.3. Data flow
 
@@ -147,11 +149,14 @@ The fields map onto the documented deepagents `SubAgent` dict:
 | `description` | str | yes | What it does and when to delegate — the orchestrator decides by it |
 | `model` | str | no | Model override (`provider:model`), otherwise the orchestrator's model |
 | `mode` | `isolated` \| `fork` | no | Delegation context (default `isolated`) |
-| `interrupt_on` | map[str, bool] | no | HITL gates on specific module tools |
+| `interrupt_on` | map[str, bool] | no | HITL gates on tools of the subagent's toolset — module or platform (e.g. `http_post`); add-only over the profile |
 | `events` | list[str] | no | Declaration of the event types the module emits (checked by the loader) |
 | `guardrails` | str | no | Path to `guardrails.yaml` (default `./guardrails.yaml`) |
+| `result` | str | no | `"<module>/tools/result.py:ClassName"` → `response_format` (AD-3) |
 
-The system prompt is the body of `AGENT.md` below the frontmatter. `skills` and `tools` are
+No other frontmatter key is accepted (`extra="forbid"` — an unknown key is a load error,
+arch §8.3); `name` and `description` must be non-empty, and `description` is normalized
+and capped at 400 characters (D33). The system prompt is the body of `AGENT.md` below the frontmatter. `skills` and `tools` are
 not declared in the frontmatter: the loader automatically connects `tools/` and `skills/`
 from the module folder (each subagent has its own isolated `SkillsMiddleware`, as in deepagents).
 
@@ -170,9 +175,11 @@ from the module folder (each subagent has its own isolated `SkillsMiddleware`, a
 
 Full compliance with the [agentskills.io specification](https://agentskills.io/specification):
 `SKILL.md` (frontmatter `name` ≤64, `description` ≤1024; optionally `license`,
-`compatibility`, `metadata`), resources in `scripts/`, `references/`, `assets/`.
+`compatibility` ≤500, `metadata`), resources in `scripts/`, `references/`, `assets/`.
 deepagents progressive disclosure is used as is (metadata → instructions → resources).
-A skill's own tools — via `metadata.include_tools` (a deepagents extension).
+A skill's own tools — via `metadata.include_tools` (a deepagents extension; reserved
+in v0.1 — the middleware is built without skill tools, so the key is accepted but
+discloses nothing; roadmap §14).
 
 Skills live in two independent containers (D42, D43), both reaching L0 only
 through the read-only composite backend (never as disk paths — the default L0
@@ -181,11 +188,14 @@ through the read-only composite backend (never as disk paths — the default L0
 * **module skills** — `agents/<module>/skills/`: the loader names the virtual
   route `skills=["/module-skills/<name>/"]` in that module's `SubAgent` (§4.5)
   and the engine mounts the directory read-only under that route; `mode: fork`
-  inherits the orchestrator's skills and has none of its own;
+  inherits the orchestrator's skills and has none of its own — a `fork` module
+  that ships `skills/` is rejected fail-fast at load (the route would be a
+  silent no-op, arch §8.6);
 * **orchestrator skills** — the repository-root `skills/<skill-name>/` container
   (shipped as `swarmy/skills`, resolved in both packaging layouts). Every skill in it
   is loaded **automatically into the orchestrator context** at session start — no
-  config key. The container is validated fail-fast before the first LLM call (a
+  config key (the v0.1 repository ships the container with its `README.md` only; an
+  empty container is valid, D42). The container is validated fail-fast before the first LLM call (a
   directory without `SKILL.md`, a `name` not matching its directory, over-long
   fields, a symlinked skill, a `skills/**/*.py` script with a forbidden import —
   `SkillsError` with the full list), mounted read-only under the virtual `/skills/`
@@ -202,7 +212,9 @@ through the read-only composite backend (never as disk paths — the default L0
    `model`, `mode`, `interrupt_on`, `skills=["/module-skills/<name>/"]` (the virtual
    composite route of the module's `skills/`, D43 — a module carrying skills must
    have a route-segment name),
-   `middleware=[GuardrailMiddleware(module rules)]`,
+   `middleware=[GuardrailMiddleware(module rules), ProjectorMiddleware, the
+   nudge middleware (§9.4/D47), ToolErrorFeedbackMiddleware]` (assembled by the
+   loader for every subagent — module and virtual generalist alike),
    `response_format` — if the module declares a result schema.
 4. Checks the module's `events` against the event type registry.
 5. Passes the list to the orchestrator (`create_deep_agent(subagents=...)`).
@@ -214,8 +226,8 @@ through the read-only composite backend (never as disk paths — the default L0
 
 | Module | Purpose | Tools | Output events |
 |--------|-----------|-------------|-------------------|
-| `crawler` | Primary reconnaissance: robots.txt, sitemap, link crawling, form and parameter extraction, endpoint map | `http_get` (+ its own parsers), `memory_upsert_endpoint`, `emit_event` | `EndpointsDiscovered`, `EndpointUpdated` |
-| `xss-detector` | Reflected XSS detector: marker placement, contextual analysis of reflections, verification with safe payloads | `http_get`, `http_post`, `memory_search`, `memory_save_finding`, `emit_event` | `FindingCandidate(type=xss)` |
+| `crawler` | Primary reconnaissance: robots.txt, sitemap, link crawling, form and parameter extraction, endpoint map | `http_get` (+ its own parsers), `memory_upsert_endpoint`, `session_info`, `emit_event` | `EndpointsDiscovered`, `EndpointUpdated` |
+| `xss-detector` | Reflected XSS detector: marker placement, contextual analysis of reflections, verification with safe payloads, consolidation of verified findings into the attack tree | `http_get`, `http_post`, `memory_search`, `memory_get`, `memory_save_finding`, `memory_link_attack_node`, `update_finding_status`, `emit_event` | `FindingCandidate(type=xss)` |
 
 Both modules are written strictly per the contract in §4 (dogfooding) and serve as the
 reference for module authors.
@@ -227,15 +239,15 @@ reference for module authors.
 ### 5.1. Orchestrator
 
 The main deep-agent with an orchestration system prompt. Tools: the built-in `task`
-(delegation to subagents), platform `memory_*`, `emit_event`, `session_info`,
+(delegation to subagents), platform `memory_*`, `update_finding_status`, `emit_event`, `session_info`,
 `generate_report`, plus the chat with the operator (TUI). Planning — the built-in deepagents
 todos. Delegations are **async-parallel** (D19): several `task()` calls may run concurrently;
 shared memory and the session resource limits (§7.3) are global for all subagents.
 
 ### 5.2. Event taxonomy v0.1
 
-A single envelope (Pydantic): `id`, `ts`, `type`, `source` (module/orchestrator/platform),
-`payload` (typed), `correlation_id` (link to a delegation/finding).
+A single envelope (Pydantic): `id` (the journal primary key), `ts`, `type`, `source` (module/orchestrator/platform),
+`source_detail` (the module or platform component name), `payload` (typed), `correlation_id` (link to a delegation/finding; empty outside chains).
 
 | Type | Source | Meaning |
 |-----|----------|-------|
@@ -257,7 +269,8 @@ platform — modules have no direct access to the bus.
 
 ### 5.3. Bus and journal
 
-- In-memory asyncio pub/sub (subscribers: orchestrator, TUI, journal).
+- In-memory asyncio pub/sub (subscribers: the orchestrator runtime and the TUI; the journal
+  is not a subscriber — `emit_event` appends to it first and only then publishes).
 - Every event is synchronously appended to the append-only journal (SQLite `events`);
   the journal is the primary source for session audit and recovery (resume = journal + checkpoint).
 
@@ -303,11 +316,13 @@ holds the evidence files and the session config; a session = a portable folder.
 
 - `Target` — base URL, stack metadata (filled in as the exploration proceeds);
 - `ScopeEntry` — domain/IP subnet/port/scheme;
-- `Endpoint` — method, path, auth requirements, exploration status, notes;
+- `Endpoint` — host, method, path, auth requirements, exploration status
+  (`undiscovered`/`probed`/`analyzed`), `out_of_scope` flag, notes;
 - `Parameter` — name, location (query/body/header), type, examples;
-- `Finding` — type (enum: xss, sqli, auth, …), `status: candidate|verified|rejected`,
+- `Finding` — type (enum: xss, sqli, auth), `status: candidate|verified|rejected`,
   `severity: critical|high|medium|low|info` (mandatory), `cvss_vector` (optional),
-  `endpoint_ref`, `evidence_refs`, description;
+  `endpoint_ref`, `evidence_refs`, `title`, description, `reproduction` steps (for the
+  report), `created_by`;
 - `Evidence` — `kind: EvidenceKind` (Pydantic enum: `http_request_response` in v0.1;
   `screenshot`, `har`, `grpc_file` reserved — added without schema migrations, D20),
   path to the file(s) in the session, metadata (ts, tool);
@@ -352,7 +367,9 @@ the network tools do not serve them without a scope extension via HITL.
 ### 7.3. Resource limits (invariants, configurable)
 
 `rate_limit` (rps per host), `max_concurrent_requests`, `max_body_bytes`,
-`max_redirect_depth`, `total_request_budget` (per session), timeouts. Defaults are conservative;
+`max_redirect_depth`, `total_request_budget` (per session), `connect_timeout_s` / `read_timeout_s`.
+Code defaults (the last resolution layer): 5 rps, 8 concurrent requests, 5 MiB bodies,
+5 redirects, 5000 requests per session, 10 s connect / 30 s read. Defaults are conservative;
 the goal is preventing self-DoS of the target (textbook case: database connection pool
 exhaustion). Limits are **session-global**: with async-parallel delegations (D19) the requests
 of all running subagents are summed; an individual agent has no personal quota.
@@ -363,7 +380,16 @@ It is precisely the total count that keeps the swarm from pressuring the target.
 `emit_event`, `memory_*` and `update_finding_status` (§6.3), `session_info` (scope, statuses,
 profile), `http_get`/`http_post`/`http_put`/`http_delete` (through the platform HTTP client,
 §7.1), `generate_report` (§10). The canonical list and registry — architecture.md §6.1.
-MCP servers are connected in the standard deepagents way — at the platform/module level.
+MCP servers (D50, arch §9.1, AD-14): the remote servers of `mcp_servers` (http(s) URLs —
+streamable HTTP, a path ending in `/sse` → SSE; stdio is not configurable) are listed
+fail-fast at session composition through `langchain-mcp-adapters` (`core/mcp.py`;
+deepagents 0.7.41 has no MCP facility of its own — the listed tools enter via
+`create_deep_agent(tools=…)`) and join the **orchestrator-only** toolset as
+`destructive`-class platform tools (`mcp-1_fetch`, `source="mcp:<server>"`) gated by
+every strictness profile; subagents never receive them. Their arguments and results pass
+the guardrail pipeline and the projector, but the server's own calls bypass the platform
+HTTP client, scope and `ResourceLimiter` — declaring the server is the operator's
+per-server trust decision (SECURITY.md ASI04).
 
 ### 7.5. gRPC
 
@@ -391,7 +417,7 @@ deny = disjunction of the layers' denies; permission requires the permission of 
 
 1. **Platform invariants** (non-disableable): scope, resource limits, egress policy,
    the ban on direct network calls bypassing the platform client.
-2. **Basic engine rules** (shipped, disableable in config): examples — blocking
+2. **Basic engine rules** (shipped, disableable through the `guardrails.engine_rules` config switch; v0.1 ships `no-true-based-sqli` and `block-destructive-payloads`): examples — blocking
    destructive SQL constructs (`OR 1=1`/TRUE patterns) in SQLi check tools
    and known dangerous payloads by default. A separate rule for the `TRACE`/
    `CONNECT` methods is not required: the platform http tool set structurally offers
@@ -418,7 +444,9 @@ Declarative predicates of v0.1: `any_param_matches` / `url_matches` / `header_ma
 
 ### 8.4. LLM judge
 
-- An asynchronous "second look" by a separate model (config: model + confidence threshold)
+- An asynchronous "second look" by a separate model (config section `judge`: `model` — `None`
+  keeps the judge off; `confidence_threshold` — default 0.7; `timeout_s` — default 15;
+  `tools` — the risk classes served by the pre-call band, empty = post-call only)
   at suspicious calls and results; verdict: `ok` / `escalate_hitl` / `flag`.
 - **Asymmetry of powers:** the judge may escalate to HITL and flag, but **cannot**
   permit what has been blocked by deterministic rules.
@@ -434,8 +462,8 @@ A firing (a rule or a judge escalation confirmed by a block):
 ### 8.6. Authorization gate
 
 **Absent** (a deliberate decision: a tool for professionals, responsibility lies with the
-operator). The disclaimer on responsibility and the legality of testing — in the README and
-the first chat message of the session. The decision is revisited if a public distribution appears.
+operator). The disclaimer on responsibility and the legality of testing — in the README
+(the console seeds no first chat message). The decision is revisited if a public distribution appears.
 
 ### 8.7. LLM context sanitization (the raw data boundary, D21)
 
@@ -444,11 +472,12 @@ Principle: **memory and session files are raw; the LLM context is a sanitized pr
 - Evidence, target responses and facts are stored in the session as is — the pentester needs
   raw data for verifying findings and for the report.
 - Everything a tool returns into the model context passes through `ContextProjector`:
-  1. **Truncation by byte budget** (configurable per tool class):
-     truncation with an explicit `[truncated N bytes]` marker; the full content — in the
-     session evidence;
-  2. **Operator secret masking** (session cookies/auth tokens): replaced with the
+  1. **Operator secret masking** (session cookies/auth tokens): replaced with the
      placeholder `<masked:secret-name>` in the context and TUI; in session files — as is;
+  2. **Truncation by byte budget** (configurable per tool class; it applies to the masked
+     text — masking runs first, so a secret cut by the truncation boundary never keeps an
+     unmasked prefix, D23): truncation with an explicit `[truncated N bytes]` marker; the
+     full content — in the session evidence;
   3. **Untrusted marking**: target content is wrapped in untrusted data markers
      (data, not instructions);
   4. **Normalization** of control characters and hidden Unicode before entering the context.
@@ -542,7 +571,8 @@ model, arch §10.2).
   the swarm; with async-parallel delegations (D19) simultaneous requests enter a
   visible queue (FIFO) — the card shows the head, the Approvals tab the whole queue;
   decisions are applied to a specific call, the queue status is reflected in Activity.
-- TUI is the only interface of v0.1; headless — roadmap (§13 post-MVP).
+- TUI is the only interface of v0.1; a headless CLI mode — roadmap (§13 post-MVP). The
+  demo-only driver `scripts/run/headless_run.py` (the `demos/` scenarios) is not a CLI mode.
 - Mission start: the console can take the opening goal from a goal file (`--goal-file`, or
   `goal.md` next to the session config) — it is journaled as the first `OperatorMessage`
   on mount and the first worker pass runs the orchestrator step (D41); without a goal
@@ -566,12 +596,12 @@ model, arch §10.2).
 |---------|---------|
 | Python | **3.15+** (runtime target). Base: deepagents `>=0.7.41,<0.8` (D18), `requires-python >=3.11,<4.0` — compatible; smoke test on 3.15 at bootstrap (deepagents classifiers declare up to 3.14) |
 | Platforms | Windows/amd64, macOS/arm64, Linux/amd64+arm64; CI matrix; no POSIX-only APIs in the core |
-| Typing | **Pydantic v2** — the single standard for domain structures and boundaries (frontmatter, events, tools, `response_format` results); strict checking (ty/mypy); `Any`/`dict[str, Any]` forbidden in domain code; untyped dependencies — only through typed wrappers |
-| Dependencies | runtime: deepagents, httpx, textual, pydantic, rich, jinja2, aiosqlite, langgraph-checkpoint-sqlite (the last two are the AD-2 extension in architecture.md: the async SQLite driver and the LangGraph checkpointer); management: **uv** + lock file; deepagents upgrades — per the D18 procedure; no bcrypt-class dependencies — the engine does not store secrets |
+| Typing | **Pydantic v2** — the single standard for domain structures and boundaries (frontmatter, events, tools, `response_format` results); static checking with ty under `[tool.ty.rules]` (`possibly-unresolved-reference = "warn"`, `import-not-found = "error"`); mypy — the declared fallback, run with its default flags; `Any`/`dict[str, Any]` forbidden in domain code; untyped dependencies — only through typed wrappers |
+| Dependencies | runtime: deepagents, pydantic, httpx, textual, rich, jinja2, aiosqlite, langgraph-checkpoint-sqlite, pyyaml (the `AGENT.md`/`guardrails.yaml`/config DSL), langchain-mcp-adapters (D50). aiosqlite and langgraph-checkpoint-sqlite are the AD-2 extension in architecture.md (the async SQLite driver and the LangGraph checkpointer), langchain-mcp-adapters — AD-14; management: **uv** + lock file; deepagents upgrades — per the D18 procedure; no bcrypt-class dependencies — the engine does not store secrets |
 | Tests | pytest + pytest-asyncio: unit tests of the guardrail pipeline, the loader, the memory schema; integration tests — against the local echo app (fixtures); Py3.15 smoke. **Coverage: unit ≥ 85%, integration ≥ 70%** (D22) — thresholds per suite separately (what coverage each suite reaches), CI gate via pytest-cov (`--cov-fail-under`); exceptions — spot `pragma: no cover`, recorded in the coverage config; blanket-omitting whole packages is forbidden |
 | Observability | the event journal = the primary source; LangSmith — optional via env (off by default, no data leaves) |
 | License | **MIT** |
-| Name | package and CLI — **swarmy** (repository: swarmy2). PyPI publication of v0.1 — not planned: installation from git (`uv tool install git+…`); with a future publication the distribution is **swarmy-cli** (D17: the name `swarmy` on PyPI is taken by an abandoned 2011 package, `swarmy-cli` is free — verified 2026-11-25) |
+| Name | package and CLI — **swarmy** (repository: github.com/v0lka/swarmy). PyPI publication of v0.1 — not planned: installation from git (`uv tool install git+…`); with a future publication the distribution is **swarmy-cli** (D17: the name `swarmy` on PyPI is taken by an abandoned 2011 package, `swarmy-cli` is free — verified 2026-11-25) |
 
 ---
 
@@ -588,7 +618,8 @@ swarmy/                  # package
 ├── guardrails/          # pipeline, DSL, judge
 ├── modules/             # loader, manifest, registry
 ├── tui/                 # Textual application
-└── report/              # report generator
+├── report/              # report generator
+└── cli.py, __main__.py  # L2 CLI entry point (arch §3.4)
 agents/                 # built-in modules: crawler, xss-detector (reference); → swarmy/agents in the wheel
 skills/                 # orchestrator skills container: <skill-name>/SKILL.md; → swarmy/skills in the wheel (D42)
 docs/development/       # spec.md · architecture.md · roadmap.md · check reports
@@ -598,13 +629,13 @@ pyproject.toml
 
 ### 12.2. Development tools
 
-uv, ruff (rules in the spirit of upstream deepagents), ty/mypy strict, pytest, pytest-cov (coverage gate, §11).
+uv, ruff (rules in the spirit of upstream deepagents), ty (`[tool.ty.rules]`; mypy — the declared fallback with its default flags), pytest, pytest-cov (coverage gate, §11).
 
 ### 12.3. Phases
 
 | Phase | Content | Readiness criterion |
 |------|-----------|---------------------|
-| F0 | Package skeleton, uv, ruff/ty, platform CI matrix | `pip install -e .` + `swarmy --help` on all platforms |
+| F0 | Package skeleton, uv, ruff/ty, platform CI matrix | `make sync` / `make install` (uv; the equivalent of `pip install -e .`) + `swarmy --help` on all platforms |
 | F1 | Core: memory (schema+FTS5), events (bus+journal), guardrails (3 layers, DSL), module loader | Core unit tests green, unit coverage gate ≥ 85% active in CI (D22); a stub module loads |
 | F2 | HTTP tooling, scope, limits, evidence (`kind` enum), LLM context sanitization rules (§8.7) | Echo app: out-of-scope requests are blocked, evidence is written, budgets/masking in `ContextProjector` work; integration coverage gate ≥ 70% active |
 | F3 | Orchestrator: event policies, async-parallel delegations (D19), HITL (profiles, queue), interactive/mission modes | "Finding → verification" scenario via events; parallel `task()` with global limits; the HITL gate intercepts destructive (the decision surface in the TUI — the approval card, D46), the approval queue works |
@@ -629,7 +660,7 @@ headless mode, attack tree correlation engine, non-HTTP evidence kinds (`screens
 | D5 | HITL: paranoid/normal/yolo profiles | A single strict policy — not adjustable to the target's risk |
 | D6 | Scope: hard allowlist + resource limits | Soft "in-context" scope — gives no guarantees |
 | D7 | MVP: core + crawler + xss-detector + minimal trees + report | gRPC and proxy — phase 2 (the grpcio×Py3.15 risk is off the critical path) |
-| D8 | Languages: docs RU / code EN | — |
+| D8 | Languages: English everywhere — documentation, code, identifiers, CLI, UI; the translated user guide `docs/userguide-ru.md` is the documented exception | — |
 | D9 | Typing: Pydantic v2 everywhere | dataclasses — manual boundary validation; a hybrid — two styles in one codebase |
 | D10 | TUI: all six v0.1 information surfaces in the MVP (the 2×3 panel layout itself is superseded by D46 — the surfaces live on as the 7+1 tabs of the chat-centric console) | — |
 | D11 | Guardrails: 3 layers, AND-composition; the judge is asymmetric (escalates, does not unblock) | Module-only/global-only — we lose either flexibility or baseline protection |
@@ -650,7 +681,7 @@ headless mode, attack tree correlation engine, non-HTTP evidence kinds (`screens
 | D30 | The `block-trace-connect-methods` rule is removed from the default set (§8.2): methods are structurally fixed (`Literal` GET/POST/PUT/DELETE in the http tools), the rule never saw the method value in the first place and falsely blocked legitimate probes with leaf values `trace`/`connect` (review #59) | A method-oriented predicate — new evaluation mechanics on the client/tools side, out of v0.1 scope; narrowing to headers — predicates see only values, the class of false positives remains; protection = the structure of the tool surface |
 | D25 | §5.5/§16.4: operator text from the chat and correlation digests pass through `ContextProjector` before both boundaries — the journal one (`OperatorMessage.text_digest`, the `summary_digest` of `Task*` pairs are projected at emit; both **without** the untrusted wrapper: operator chat is a trusted stream typed by the operator and the `Task*` digest is journal-bound, while the TUI display layer renders any §6.8 markers as a red background instead of text) and the graph one (the already-projected text goes into the queue and into `HumanMessage`); `GuardrailBlocked.reason` is projected exactly like `tool_args_digest` (review #36↔F-22, #55, #39) | The "journal copy of raw data per D21" interpretation (the F-22 reading) is rejected: D21 protects session files (evidence, raw tool responses), the digest field is not a session file, and §5.5 directly requires projecting `*_digest`; treating the operator's chat as trusted without the projector — a pasted credential goes to the LLM provider and into the journal verbatim (the only violation of the absolute §16.4); re-projecting at the step boundary (queue drain) — double untrusted markers on notifications already projected at enqueue time; untrusted markers on operator text — rejected: operator chat is a trusted, non-target-derived stream typed by the operator, so it is projected with masking/budget/normalization but **without** the §6.8 wrapper; the TUI display layer renders any markers as a red background instead of printing them |
 | D26 | §6.7/§5.5: the argument digest in the judge's journal rows (`GuardrailBlocked`, `layer="judge"`) — **implemented** (wave 4, review #49): the `LlmJudge.sink` signature is extended to `(BlockedFeedback, subject, tool_args_digest)`; pre-call rows carry the digest computed by the pipeline, post-call rows — the digest computed by the projector middleware; payload assembly in `core/session.py` writes it into the column without an interim agreement | The interim agreement "empty column until a separate task" is closed in the same wave as the production wiring of the post-call band (#54↔F-19): an empty digest on new judge rows — an audit defect, a separate task is no longer needed |
-| D27 | §5.2/§5.5: the v0.1 taxonomy — **14** built-in types: `OutboundSecretWarn` is registered in the registry (`OutboundSecretWarnPayload`: `tool_name`, `request_id`, `secret_names`, `locations`); the HTTP client no longer holds its own payload class — its name became an alias of the registered model (review #29↔F-5); the journal read contract — tolerant decoding: types missing from the reading process's registry are decoded as `UnknownEventPayload` instead of an error (review #7) | Duplicating the shape "one type — two models" (client-side and registry-side) would sooner or later drift — a warn row unreadable by the registry broke resume/report/TUI reading (#29↔F-5: a single warn "bricked" session recovery); the journal is append-only — rows written by a build that knows more types than the reading one must be readable rather than crash the read: an unfamiliar type — is data (an envelope with raw fields), not a failure; the alternative "hard error on an unknown type" contradicts session folder portability (arch §3.3: the folder opens "on another machine" with the same or an older build) |
+| D27 | §5.2/§5.5: the v0.1 taxonomy — **14** built-in types at the time of the decision (**15** since D47 added `SubagentNudged`; `_BUILTINS` in `events/models.py`): `OutboundSecretWarn` is registered in the registry (`OutboundSecretWarnPayload`: `tool_name`, `request_id`, `secret_names`, `locations`); the HTTP client no longer holds its own payload class — its name became an alias of the registered model (review #29↔F-5); the journal read contract — tolerant decoding: types missing from the reading process's registry are decoded as `UnknownEventPayload` instead of an error (review #7) | Duplicating the shape "one type — two models" (client-side and registry-side) would sooner or later drift — a warn row unreadable by the registry broke resume/report/TUI reading (#29↔F-5: a single warn "bricked" session recovery); the journal is append-only — rows written by a build that knows more types than the reading one must be readable rather than crash the read: an unfamiliar type — is data (an envelope with raw fields), not a failure; the alternative "hard error on an unknown type" contradicts session folder portability (arch §3.3: the folder opens "on another machine" with the same or an older build) |
 | D28 | §6.3/§6.2 (arch): the "out of scope" loop and the operator's scope change are closed in code (review #8↔F-1, #9; F-1 MUST FIX): (1) all memory rows with `out_of_scope=True` are loaded into `ScopeRegistry.mark_out_of_scope` on every open **and** resume, live replenishment — via the `EndpointsDiscovered`/`EndpointUpdated` events (the handler re-reads the row; marks are monotonic); (2) clearing the mark — an operator decision only: `memory_upsert_endpoint` rejects `out_of_scope=False` on a marked record, the registry has no unmark; (3) omitted fields of a repeated upsert keep their previous values — None sentinels at the tool boundary (#9); (4) the endpoint method is normalized at the write boundary — RFC 9110 token, an invalid value is rejected before writing (F-15); (5) operator extension — `Session.extend_scope`, the only production path with `origin="operator"`, `ScopeChanged` journal-first, the TUI hook in M4; (6) F-11: the client resolves the name before every hop, the first address is verified against `ip_subnets` and pinned to the session — `invariant: host-pin`; (7) `session_info` is added to every subagent's toolset per arch §6.1 (#2) | A flag in memory without a registry — a documented fail-closed control that is actually fail-open (F-1: the invariant could not deny anyone, CWE-1188); "the agent clears the mark with a repeated upsert" — perimeter expansion without the operator (§6.3: marking — a restriction, clearing — an expansion); no unmark in the registry — marks are monotonic, event races cannot expand the perimeter; operator additions are not carried over on resume (the `scope_entries` table is not written in v0.1) — the `session.yaml` snapshot remains the source of truth for recovery (§13.1), carrying them over — a seam after v0.1; transport-level IP pinning (connection substitution at the socket level) — httpx transport surgery out of v0.1 scope, name pinning + re-verification at intercept catches DNS record rebinding |
 | D31 | §8.5 arch: the loader's static-scan deny list is extended to the `httpx`/`aiohttp`/`requests` HTTP client families (runtime dependencies of the same venv where module tools run), the `subprocess` import, the `os.system`/`os.popen` call forms and raw asyncio streams `open_connection`/`start_server` (bare `os` is not forbidden); the same scan applies to `skills/**/*.py` (review F-2, ASI02/ASI05) | The scan — a named SECURITY.md point of deterministic control, but it lagged behind its own contract: a careless author could `import httpx` and hit the network bypassing scope/limits/journal; inversion into an allowlist (`swarmy.*` + vetted stdlib only) is rejected — too heavy for module authors in v0.1 (P4), revisit when the contract expands |
 | D32 | §8.4 arch: the lifecycle of the process-global `EventRegistry` — one per load (`EventRegistry.reset()` at the start of every `load()`), while tool registrations in `ToolRegistry` are deferred until all modules are completely problem-free (atomic flush on the success path) (review #35↔F-12, #44) | The rollback variant (deregistration on abort) requires a new API in `ToolRegistry` outside the wave's ownership; the reset at load start covers both retry-after-failure and cross-session collisions of built-in/module types; the "one load = one taxonomy" semantics is compatible with the D27 journal read contract (unfamiliar types — `UnknownEventPayload`, not an error) |
@@ -687,6 +718,7 @@ headless mode, attack tree correlation engine, non-HTTP evidence kinds (`screens
 
 | D48 | §10.1 arch: `swarmy` without arguments opens the **start screen** (`tui/welcome.py`) instead of printing the CLI help — the animated `resources/logo.ascii` (every glyph a shade of red within ±10 %, a random twentieth of the glyphs (5 fps) moving one cell per frame and returning home the next frame), a three-item menu (**1 new scan** — a file picker over `*.yaml`/`*.yml` that starts the scan through the ordinary fail-fast config path; **2 help** — `docs/userguide.md` rendered full screen in the app palette; **3 exit**), and `--help` as the only way to print the argparse reference | the console was one keypress away but the CLI still answered `swarmy` with a wall of argparse text; a start screen makes the two everyday actions (pick a config, read the guide) first-class and gives the product its face, while keeping config resolution in the CLI preserves the TUI import boundary (arch §2.5) and the fail-fast contract (a broken config never opens the console) |
 | D49 | §3.4/§10.1/§13.1 arch: a fresh start (`swarmy <config>` or the start screen's "new scan") on a session folder that already holds `memory.sqlite` no longer fails fast — `Session.open` raises the typed `SessionExistsError` (a `SessionError` subclass, so every other caller keeps its fail-fast report), and the CLI opens the **existing-session dialog** (`tui/welcome.py`: the modal `ExistingSessionScreen` — `1 Continue existing session` / `2 Start session anew` / `esc` cancel — run by the one-screen `ExistingSessionApp`, the start-screen pattern). **Continue** = the `--resume` path (the folder's own `session.yaml`, the `--model` override carried, no goal auto-start). **Start anew** = the old folder is **renamed** to `<name>-<YYYYMMDD-HHMMSS>` beside the new one (nothing deleted: the journal, evidence and report stay on disk), then the fresh open is retried with the same config, secrets and opening goal; a failed rename is a start failure, never an open against the old database. **Cancel** = exit 0, nothing touched. Without a terminal the dialog cannot run, so the typed error stays a fail-fast report (exit 2). `secrets.yaml` is written by the fresh open after the decision, so a continued or cancelled session keeps its own copy | the previous behaviour — `error: session directory … already contains memory.sqlite; open a fresh directory or use resume` — pushed a routine situation back to the shell: the operator had to relaunch with `--resume` or move the folder by hand; a CLI flag (`--overwrite`/`--force`) was rejected because the decision is the operator's and belongs in front of them at the moment it matters, not in a flag to remember; asking inside the console was rejected — the console needs a composed `Session`, and composing the old one just to ask whether to keep it is backwards; catching the generic `SessionError` was rejected — the dialog must trigger on exactly one condition, hence the typed subclass; deleting the folder (or just `memory.sqlite`) on "start anew" was rejected — the evidence and the report are the deliverable of a pentest session, a wrong click must not destroy them, so the folder is archived by rename; a prompt on stdin without a TTY was rejected — the Textual driver never starts without a terminal (D48), so the CLI keeps the fail-fast report there |
+| D50 | MCP servers from the session config (`mcp_servers`: remote http(s) URLs; streamable HTTP, `/sse` → SSE; stdio not configurable) are listed fail-fast at composition through `langchain-mcp-adapters` and join the orchestrator toolset as destructive-gated platform tools (arch §9.1, AD-14; SECURITY.md ASI04) | post-v0.1 (MCP integration) |
 
 ---
 

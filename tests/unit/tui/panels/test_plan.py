@@ -449,7 +449,7 @@ async def test_columns_split_the_row_in_the_real_app(tmp_path: Path) -> None:
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             app.select_tab("panel-plans")  # the dirty-tab model repaints shown tabs only
             await pilot.pause()
             app.state.endpoints = [endpoint(1), endpoint(2), endpoint(3, status="probed")]

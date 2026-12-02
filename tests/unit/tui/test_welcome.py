@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import io
 import random
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 from rich.console import Console
+from tests.helpers.textual import wait_until
+from textual.css.query import NoMatches
 from textual.widgets import Button, Input, MarkdownViewer, OptionList, Static
 
 from swarmy.tui.welcome import (
@@ -59,6 +62,48 @@ def _span_colors(text: Text) -> list[tuple[int, int, int]]:
         triplet = span.style.color.triplet
         colors.append((triplet.red, triplet.green, triplet.blue))
     return colors
+
+
+# ---------------------------------------------------------------------------
+# Harness waits: the state a pushed screen is polled for (no fixed sleeps, arch §15.1)
+# ---------------------------------------------------------------------------
+
+
+def _guide_is_rendered(app: SwarmyHome) -> bool:
+    """The guide is the active screen and its document finished rendering: the viewer's
+    table of contents is set only once the last block has mounted."""
+    screen = app.screen
+    if not isinstance(screen, UserGuideScreen):
+        return False
+    try:
+        viewer = screen.query_one("#guide-viewer", MarkdownViewer)
+    except NoMatches:  # the screen is pushed, its viewer is not mounted yet
+        return False
+    return bool(viewer.table_of_contents.table_of_contents)
+
+
+def _picker_is_up(app: SwarmyHome) -> bool:
+    """The config picker is the active screen and its path input is mounted."""
+    screen = app.screen
+    return isinstance(screen, ConfigPickerScreen) and bool(screen.query("#picker-path"))
+
+
+def _picker_tree_is_loaded(app: SwarmyHome) -> bool:
+    """The picker is up and its directory tree has read the start directory."""
+    if not _picker_is_up(app):
+        return False
+    tree = app.screen.query_one("#picker-tree", _YamlDirectoryTree)
+    return len(tree.root.children) > 0
+
+
+def _menu_is_back(app: SwarmyHome) -> bool:
+    """A pushed screen was dismissed: no dialog is on top of the start screen."""
+    return not isinstance(app.screen, UserGuideScreen | ConfigPickerScreen)
+
+
+def _dialog_returned(app: ExistingSessionApp, expected: ExistingSessionChoice) -> bool:
+    """The existing-session dialog dismissed with ``expected``."""
+    return app.return_value is expected
 
 
 # ---------------------------------------------------------------------------
@@ -153,7 +198,7 @@ async def test_home_shows_the_logo_and_the_three_menu_items() -> None:
     """The start screen composes the animated logo and exactly three options."""
     app = SwarmyHome(start_dir=Path("/tmp"))
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         assert app.query_one("#home-logo", LogoWidget).glyph_count > 0
         menu = app.query_one("#home-menu", OptionList)
         assert [option.prompt for option in menu.options] == [
@@ -168,9 +213,9 @@ async def test_home_exit_item_returns_none() -> None:
     """``3`` exits the start screen without a config."""
     app = SwarmyHome(start_dir=Path("/tmp"))
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         await pilot.press("3")
-        await pilot.pause(0.2)
+        await pilot.pause()  # the exit runs in the key handler; this drains its message
         assert app.return_value is None
 
 
@@ -178,18 +223,21 @@ async def test_home_help_item_opens_the_full_screen_guide() -> None:
     """``2`` pushes the user guide; ``escape`` returns to the menu."""
     app = SwarmyHome(start_dir=Path("/tmp"))
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         await pilot.press("2")
-        await pilot.pause(2.0)
+        await wait_until(pilot, partial(_guide_is_rendered, app), what="the guide rendered")
         assert isinstance(app.screen, UserGuideScreen)
         viewer = app.screen.query_one("#guide-viewer", MarkdownViewer)
         assert list(viewer.query("MarkdownBlock"))
         viewer.focus()
         await pilot.press("pagedown")
-        await pilot.pause(0.2)
-        assert viewer.scroll_target_y > 0
+
+        def the_page_scrolled() -> bool:
+            return viewer.scroll_target_y > 0
+
+        await wait_until(pilot, the_page_scrolled, what="the guide scrolled down")
         await pilot.press("escape")
-        await pilot.pause(0.2)
+        await wait_until(pilot, partial(_menu_is_back, app), what="the menu came back")
         assert not isinstance(app.screen, UserGuideScreen)
 
 
@@ -197,12 +245,12 @@ async def test_home_new_scan_item_opens_the_picker_and_cancel_returns() -> None:
     """``1`` pushes the config picker; ``escape`` returns to the menu."""
     app = SwarmyHome(start_dir=Path("/tmp"))
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         await pilot.press("1")
-        await pilot.pause(0.5)
+        await wait_until(pilot, partial(_picker_is_up, app), what="the picker opened")
         assert isinstance(app.screen, ConfigPickerScreen)
         await pilot.press("escape")
-        await pilot.pause(0.2)
+        await wait_until(pilot, partial(_menu_is_back, app), what="the menu came back")
         assert not isinstance(app.screen, ConfigPickerScreen)
 
 
@@ -234,15 +282,19 @@ async def test_picker_accepts_a_yaml_config_from_the_input(tmp_path: Path) -> No
     config.write_text("target:\n  base_url: 'http://127.0.0.1:9/'\n", encoding="utf-8")
     app = SwarmyHome(start_dir=tmp_path)
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         await pilot.press("1")
-        await pilot.pause(0.5)
+        await wait_until(pilot, partial(_picker_is_up, app), what="the picker opened")
         assert isinstance(app.screen, ConfigPickerScreen)
         path_input = app.screen.query_one("#picker-path", Input)
         path_input.focus()
         path_input.value = str(config)
         await pilot.press("enter")
-        await pilot.pause(0.3)
+
+        def the_config_was_chosen() -> bool:
+            return app.return_value == config.resolve()
+
+        await wait_until(pilot, the_config_was_chosen, what="the typed config was chosen")
         assert app.return_value == config.resolve()
 
 
@@ -252,16 +304,20 @@ async def test_picker_rejects_a_non_yaml_file(tmp_path: Path) -> None:
     bad.write_text("not a config", encoding="utf-8")
     app = SwarmyHome(start_dir=tmp_path)
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         await pilot.press("1")
-        await pilot.pause(0.5)
+        await wait_until(pilot, partial(_picker_is_up, app), what="the picker opened")
         screen = app.screen
         assert isinstance(screen, ConfigPickerScreen)
         path_input = screen.query_one("#picker-path", Input)
         path_input.focus()
         path_input.value = str(bad)
         await pilot.press("enter")
-        await pilot.pause(0.2)
+
+        def the_rejection_is_explained() -> bool:
+            return "not a YAML file" in _static_text(screen.query_one("#picker-error", Static))
+
+        await wait_until(pilot, the_rejection_is_explained, what="the error line explained it")
         assert isinstance(app.screen, ConfigPickerScreen)
         assert "not a YAML file" in _static_text(screen.query_one("#picker-error", Static))
 
@@ -272,15 +328,19 @@ async def test_picker_selects_a_file_from_the_tree(tmp_path: Path) -> None:
     config.write_text("target:\n  base_url: 'http://127.0.0.1:9/'\n", encoding="utf-8")
     app = SwarmyHome(start_dir=tmp_path)
     async with app.run_test(size=(120, 40)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         await pilot.press("1")
-        await pilot.pause(0.8)
+        await wait_until(pilot, partial(_picker_tree_is_loaded, app), what="the picker tree loaded")
         assert isinstance(app.screen, ConfigPickerScreen)
         tree = app.screen.query_one("#picker-tree", _YamlDirectoryTree)
         tree.focus()
         await pilot.press("down")
         await pilot.press("enter")
-        await pilot.pause(0.3)
+
+        def the_config_was_chosen() -> bool:
+            return app.return_value == config.resolve()
+
+        await wait_until(pilot, the_config_was_chosen, what="the tree choice was confirmed")
         assert app.return_value == config.resolve()
 
 
@@ -299,7 +359,7 @@ def _dialog_app() -> ExistingSessionApp:
 async def test_existing_session_dialog_names_the_folder_and_the_archive() -> None:
     """The dialog shows the title, the folder, both choices and where anew moves it."""
     async with _dialog_app().run_test(size=(90, 24)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         screen = pilot.app.screen
         assert isinstance(screen, ExistingSessionScreen)
         assert "Session already exists" in _static_text(screen.query_one("#exists-title", Static))
@@ -327,9 +387,12 @@ async def test_existing_session_dialog_keys_choose_resume_anew_or_cancel() -> No
     ):
         app = _dialog_app()
         async with app.run_test(size=(90, 24)) as pilot:
-            await pilot.pause(0.2)
+            await pilot.pause()
             await pilot.press(key)
-            await pilot.pause(0.2)
+            if expected is None:  # cancel: the exit leaves nothing to observe but itself
+                await pilot.pause()
+            else:
+                await wait_until(pilot, partial(_dialog_returned, app, expected), what=key)
             assert app.return_value is expected, key
 
 
@@ -337,15 +400,19 @@ async def test_existing_session_dialog_buttons_take_the_focus_and_enter() -> Non
     """The focus starts on "Continue"; ``tab`` reaches "Start anew"; ``enter`` presses it."""
     app = _dialog_app()
     async with app.run_test(size=(90, 24)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         resume = app.screen.query_one("#exists-resume", Button)
         anew = app.screen.query_one("#exists-anew", Button)
         assert app.focused is resume
         await pilot.press("tab")
-        await pilot.pause(0.1)
+        await pilot.pause()  # the focus moves in the key handler; this drains the repaint
         assert app.focused is anew
         await pilot.press("enter")
-        await pilot.pause(0.2)
+        await wait_until(
+            pilot,
+            partial(_dialog_returned, app, ExistingSessionChoice.ANEW),
+            what="the Start anew button chose anew",
+        )
         assert app.return_value is ExistingSessionChoice.ANEW
 
 

@@ -22,6 +22,7 @@ from rich.text import Text
 from tests.helpers.agent_modules import make_module
 from tests.helpers.fake_models import ScriptedChatModel, final_reply, one_shot_model
 from tests.helpers.sessions import track
+from tests.helpers.textual import wait_until
 from textual.widgets import Button, DataTable, RichLog, Static, Tab, TextArea
 
 from swarmy.core.config import ScopeEntries, SecretsConfig, SessionConfig, TargetConfig
@@ -205,7 +206,7 @@ async def console(
 async def test_app_starts_with_six_panels(tmp_path: Path) -> None:
     """AC T4.1.2: the D10 grid mounts over a real composed session."""
     async with console(tmp_path) as (app, pilot, _session):
-        await pilot.pause(0.3)
+        await pilot.pause()
         for panel_id in (
             "#panel-chat",
             "#panel-activity",
@@ -216,8 +217,10 @@ async def test_app_starts_with_six_panels(tmp_path: Path) -> None:
         ):
             assert app.query_one(panel_id) is not None
         # the preloaded journal tail is on screen (TargetSet of the fresh session)
-        feed_text = richlog_text(app.query_one("#activity-log", RichLog))
-        assert "TargetSet" in feed_text
+        activity = app.query_one("#activity-log", RichLog)
+        await wait_until(
+            pilot, lambda: "TargetSet" in richlog_text(activity), what="the journal tail rendered"
+        )
 
 
 async def test_typing_starts_in_the_chat_input(tmp_path: Path) -> None:
@@ -231,10 +234,10 @@ async def test_typing_starts_in_the_chat_input(tmp_path: Path) -> None:
     chat message.
     """
     async with console(tmp_path) as (app, pilot, _session):
-        await pilot.pause(0.3)
+        await pilot.pause()
         assert not isinstance(app.focused, ChatInput)
         await pilot.press("h")
-        await pilot.pause(0.2)
+        await pilot.pause()
         assert isinstance(app.focused, ChatInput)
         assert app.focused.id == "chat-input"
         assert app.query_one("#chat-input", ChatInput).text == "h"
@@ -258,7 +261,7 @@ async def test_tab_cycle_reaches_the_filter_chips(tmp_path: Path) -> None:
     composer, and ``shift+tab`` walks back.
     """
     async with console(tmp_path) as (app, pilot, _session):
-        await pilot.pause(0.3)
+        await pilot.pause()
         app.select_tab("panel-endpoints")
         await pilot.pause()
         assert [widget.id for widget in app._focus_stops()] == [
@@ -315,9 +318,9 @@ async def test_tab_cycle_reaches_the_filter_chips(tmp_path: Path) -> None:
 async def test_empty_chat_shows_the_start_hint(tmp_path: Path) -> None:
     """The empty chat panel tells the operator how to start the mission."""
     async with console(tmp_path) as (app, pilot, _session):
-        await pilot.pause(0.3)
-        transcript = transcript_text(app)
-        assert "Type your goal" in transcript
+        await wait_until(
+            pilot, lambda: "Type your goal" in transcript_text(app), what="the start hint rendered"
+        )
 
 
 async def test_typing_the_goal_starts_the_mission(tmp_path: Path) -> None:
@@ -332,16 +335,19 @@ async def test_typing_the_goal_starts_the_mission(tmp_path: Path) -> None:
         pilot,
         session,
     ):
-        await pilot.pause(0.3)
+        await pilot.pause()
         for char in "run the probe":
             await pilot.press("space" if char == " " else char)
         await pilot.press("enter")
-        await pilot.pause(1.0)
+        await wait_until(
+            pilot,
+            lambda: "ack: starting the probe" in transcript_text(app),
+            what="the orchestrator step completed",
+        )
         reader = session.reader
         assert reader is not None
         assert len(await reader.by_type("OperatorMessage")) == 1
-        transcript = transcript_text(app)
-        assert "ack: starting the probe" in transcript
+        assert "ack: starting the probe" in transcript_text(app)
 
 
 async def test_opening_goal_starts_the_mission_without_keystrokes(tmp_path: Path) -> None:
@@ -356,7 +362,11 @@ async def test_opening_goal_starts_the_mission_without_keystrokes(tmp_path: Path
         {"orchestrator": [final_reply("ack: goal file received")]},
         opening_goal="run the probe",
     ) as (app, pilot, session):
-        await pilot.pause(1.0)
+        await wait_until(
+            pilot,
+            lambda: "ack: goal file received" in transcript_text(app),
+            what="the opening goal's step completed",
+        )
         reader = session.reader
         assert reader is not None
         assert len(await reader.by_type("OperatorMessage")) == 1
@@ -384,12 +394,16 @@ async def test_opening_goal_is_served_while_the_first_step_runs(tmp_path: Path) 
         model=GatedModel(gate, scripts={}, fallback_reply="ack: after the gate"),
         opening_goal="run the probe",
     ) as (app, pilot, session):
-        await pilot.pause(0.3)
+        await pilot.pause()
         runtime = session.runtime
         assert runtime is not None
-        assert runtime.active_calls == 1  # the first step is still inside the model
+        await wait_until(
+            pilot,
+            lambda: runtime.active_calls == 1,
+            lambda: "run the probe" in transcript_text(app),  # served while the step runs
+            what="the first step started on the opening goal",
+        )
         transcript = transcript_text(app)
-        assert "run the probe" in transcript  # served while the step runs
         assert "Type your goal" not in transcript
         # a swarm event landing mid-step reaches the panels without waiting
         journal, bus = session.journal, session.bus
@@ -404,14 +418,21 @@ async def test_opening_goal_is_served_while_the_first_step_runs(tmp_path: Path) 
             correlation_id="",
             payload=EndpointsDiscoveredPayload(endpoints=[], out_of_scope_count=0),
         )
+        activity = app.query_one("#activity-log", RichLog)
         await bus.publish(envelope)
-        await pilot.pause(0.3)
-        assert "EndpointsDiscovered" in richlog_text(app.query_one("#activity-log", RichLog))
+        await wait_until(
+            pilot,
+            lambda: "EndpointsDiscovered" in richlog_text(activity),
+            what="the mid-step event reached the activity log",
+        )
         assert runtime.active_calls == 1  # still the one step (AD-8: single writer)
         gate.set()
-        await pilot.pause(0.5)
-        assert "ack: after the gate" in transcript_text(app)
-        assert runtime.active_calls == 0
+        await wait_until(
+            pilot,
+            lambda: runtime.active_calls == 0,
+            lambda: "ack: after the gate" in transcript_text(app),
+            what="the gated step completed",
+        )
 
 
 async def test_console_closes_while_a_step_is_still_running(tmp_path: Path) -> None:
@@ -426,12 +447,55 @@ async def test_console_closes_while_a_step_is_still_running(tmp_path: Path) -> N
         model=GatedModel(gate, scripts={}, fallback_reply="never delivered"),
         opening_goal="run the probe",
     ) as (_app, pilot, session):
-        await pilot.pause(0.3)
+        await pilot.pause()
         runtime = session.runtime
         assert runtime is not None
-        assert runtime.active_calls == 1
+        await wait_until(pilot, lambda: runtime.active_calls == 1, what="the first step started")
         # leaving the context quits the app with the step still inside the model
     assert gate.is_set() is False  # the model never answered: the step was cancelled
+
+
+async def test_the_worker_stops_cleanly_when_the_console_is_torn_down_under_it(
+    tmp_path: Path,
+) -> None:
+    """An external teardown closes the DOM before Textual cancels the workers.
+
+    The harness leaving ``run_test`` (and a lost terminal) dismantle the widgets
+    first and cancel the workers after; a worker pass resuming from an await in
+    that window used to fail on ``NoMatches`` and surface as ``WorkerFailed`` at
+    exit. It stops instead: nothing is left to paint. The repaint runs only
+    after the step returned, so a ``NoMatches`` never abandons a step in flight
+    (the gated-step test above is that half).
+    """
+    async with console(tmp_path, {"orchestrator": [final_reply("must not run")]}) as (
+        app,
+        pilot,
+        session,
+    ):
+        await pilot.pause()
+        worker = next(w for w in app.workers if w.name == "_session_worker")
+        assert worker.is_running
+        with app.batch_update():  # as `_shutdown` does: no repaint while the DOM goes
+            await app.screen.remove_children()  # what an external teardown does to the DOM
+        # a real batch: the pass repaints (the idle tick only touches the status
+        # bar, which swallows its own errors) and finds nothing to paint
+        from swarmy.events.models import EndpointsDiscoveredPayload, EventSource
+
+        journal, bus = session.journal, session.bus
+        assert journal is not None
+        assert bus is not None
+        envelope = await journal.append(
+            type="EndpointsDiscovered",
+            source=EventSource.PLATFORM,
+            source_detail="test",
+            correlation_id="",
+            payload=EndpointsDiscoveredPayload(endpoints=[], out_of_scope_count=0),
+        )
+        await bus.publish(envelope)
+        await wait_until(pilot, lambda: not worker.is_running, what="the session worker stopped")
+        assert not worker.is_cancelled  # it returned from its loop…
+        assert worker.error is None  # …rather than failing on the missing widgets
+    # leaving the context raises no WorkerFailed: the worker is already finished
 
 
 async def test_without_an_opening_goal_the_console_stays_idle(tmp_path: Path) -> None:
@@ -441,22 +505,21 @@ async def test_without_an_opening_goal_the_console_stays_idle(tmp_path: Path) ->
         pilot,
         session,
     ):
-        await pilot.pause(0.5)
+        await wait_until(
+            pilot, lambda: "Type your goal" in transcript_text(app), what="the start hint rendered"
+        )
         reader = session.reader
         assert reader is not None
         assert await reader.by_type("OperatorMessage") == []
         assert app.view.pending_injections() == 0
-        transcript = transcript_text(app)
-        assert "Type your goal" in transcript
-        assert "must not run" not in transcript
+        assert "must not run" not in transcript_text(app)
 
 
 async def test_status_bar_is_idle_on_a_fresh_session(tmp_path: Path) -> None:
     """No goal, no step: the bar tells the operator how to start."""
     async with console(tmp_path) as (app, pilot, _session):
-        await pilot.pause(0.3)
+        await wait_until(pilot, lambda: "idle" in status_text(app), what="the idle bar rendered")
         text = status_text(app)
-        assert "idle" in text
         assert "type a goal" in text
         assert "working" not in text
 
@@ -476,17 +539,26 @@ async def test_status_bar_shows_working_and_elapsed_while_the_step_runs(
         model=GatedModel(gate, scripts={}, fallback_reply="ack: after the gate"),
         opening_goal="run the probe",
     ) as (app, pilot, _session):
-        await pilot.pause(0.4)
-        working = status_text(app)
-        assert "working" in working
+        await pilot.pause()
+        await wait_until(
+            pilot, lambda: "working" in status_text(app), what="the step showed as working"
+        )
         first_elapsed = app.state.step_elapsed()
-        await pilot.pause(0.5)
+        # time passing is the thing under test: wait for the step clock itself to advance
+        await wait_until(
+            pilot,
+            lambda: app.state.step_elapsed() > first_elapsed,
+            what="the step clock advanced while the step ran",
+        )
         assert app.state.step_elapsed() > first_elapsed  # the clock really advances
         assert "working" in status_text(app)
         gate.set()
-        await pilot.pause(0.8)
-        assert "turn complete" in status_text(app)
-        assert app._notified_turns >= 1  # one completion toast, not a storm
+        await wait_until(
+            pilot,
+            lambda: "turn complete" in status_text(app),
+            lambda: app._notified_turns >= 1,  # one completion toast, not a storm
+            what="the bar reported the completed turn",
+        )
 
 
 async def test_status_bar_reports_turn_complete(tmp_path: Path) -> None:
@@ -494,8 +566,9 @@ async def test_status_bar_reports_turn_complete(tmp_path: Path) -> None:
     async with console(
         tmp_path, {"orchestrator": [final_reply("ack: all done")]}, opening_goal="run the probe"
     ) as (app, pilot, _session):
-        await pilot.pause(1.0)
-        assert "turn complete" in status_text(app)
+        await wait_until(
+            pilot, lambda: "turn complete" in status_text(app), what="the bar said turn complete"
+        )
 
 
 async def test_status_bar_reports_waiting_for_operator_approval(tmp_path: Path) -> None:
@@ -505,7 +578,12 @@ async def test_status_bar_reports_waiting_for_operator_approval(tmp_path: Path) 
         session=await _session_with_pending_interrupt(tmp_path),
         opening_goal="run the gated probe",
     ) as (app, pilot, _session):
-        await pilot.pause(1.5)
+        await wait_until(
+            pilot,
+            lambda: "waiting for operator approval" in status_text(app),
+            lambda: "1 in the HITL queue" in status_text(app),
+            what="the bar reported the pending approval",
+        )
         text = status_text(app)
         assert "waiting for operator approval" in text
         assert "1 in the HITL queue" in text
@@ -514,7 +592,7 @@ async def test_status_bar_reports_waiting_for_operator_approval(tmp_path: Path) 
 async def test_status_bar_reports_plan_complete(tmp_path: Path) -> None:
     """All todos completed + nothing pending → the plan is complete, not just idle."""
     async with console(tmp_path) as (app, pilot, _session):
-        await pilot.pause(0.3)
+        await pilot.pause()
         app.state.step_started()
         app.state.step_finished()
         app.state.absorb({"todos": [{"content": "map the target", "status": "completed"}]})
@@ -535,7 +613,9 @@ async def test_chat_renders_untrusted_markers_as_red_background(tmp_path: Path) 
         },
         opening_goal="run the probe",
     ) as (app, pilot, _session):
-        await pilot.pause(1.0)
+        await wait_until(
+            pilot, lambda: "target said hello" in transcript_text(app), what="the reply rendered"
+        )
         transcript = transcript_text(app)
         assert "untrusted-target-content" not in transcript
         assert "target said hello" in transcript
@@ -553,8 +633,11 @@ async def test_opening_goal_failure_degrades_to_the_error_line(
     monkeypatch.setattr(SessionView, "send_operator_message", broken)
     app = SwarmyTui(session, opening_goal="run the probe")
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.5)
-        assert any("journal is closed" in line for line in app.state.system_errors)
+        await wait_until(
+            pilot,
+            lambda: any("journal is closed" in line for line in app.state.system_errors),
+            what="the journaling failure reached the error line",
+        )
         # the console is still alive: the worker loop serves the preloaded feed
         assert app.state.event_count >= 1
         # the failed message was never queued, so the orchestrator did not step
@@ -564,7 +647,7 @@ async def test_opening_goal_failure_degrades_to_the_error_line(
 async def test_workers_do_not_block_ui(tmp_path: Path) -> None:
     """AC T4.1.2: rendering ticks during an event flow; keys keep working."""
     async with console(tmp_path) as (app, pilot, session):
-        await pilot.pause(0.2)
+        await pilot.pause()
         writer = session.journal
         bus = session.bus
         assert writer is not None
@@ -580,9 +663,12 @@ async def test_workers_do_not_block_ui(tmp_path: Path) -> None:
                 payload=EndpointsDiscoveredPayload(endpoints=[], out_of_scope_count=0),
             )
             await bus.publish(envelope)
-        await pilot.pause(0.5)
-        feed_lines = len(app.query_one("#activity-log", RichLog).lines)
-        assert feed_lines >= 12  # every event reached the feed
+        activity = app.query_one("#activity-log", RichLog)
+        await wait_until(
+            pilot,
+            lambda: len(activity.lines) >= 12,  # every event reached the feed
+            what="the twelve events reached the activity log",
+        )
         await pilot.press("1")  # focus the chat panel's input
         await pilot.pause()
         assert isinstance(app.focused, ChatInput)
@@ -624,38 +710,39 @@ async def test_delegation_table_matches_the_journal(tmp_path: Path) -> None:
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(120, 44)) as pilot:
-            await pilot.pause(0.2)
+            await pilot.pause()
             await pilot.press("1")  # focus the chat input
             app.query_one("#chat-input", ChatInput).text = "run the probe"
             await pilot.press("enter")
-            # wait until the delegation completes per the journal (truth)
+            # the journal is the truth: wait until the delegation completed AND the
+            # session worker finished draining the step before close (otherwise the
+            # app worker dies mid-run_step)
             reader = session.reader
+            runtime = session.runtime
             assert reader is not None
-            completed: list = []
-            for _ in range(100):
-                completed = await reader.by_type("TaskCompleted")
-                if completed:
-                    break
-                await asyncio.sleep(0.1)
+            assert runtime is not None
+
+            async def the_delegation_completed() -> bool:
+                return (
+                    bool(await reader.by_type("TaskCompleted"))
+                    and app.view.pending_injections() == 0
+                    and runtime.active_calls == 0
+                )
+
+            await wait_until(pilot, the_delegation_completed, what="the delegation completed")
+            completed = await reader.by_type("TaskCompleted")
             requested = await reader.by_type("TaskRequested")
             assert len(requested) == 1, "the delegation never reached the journal"
             assert len(completed) == 1, "the delegation never completed"
             request_payload = requested[0].payload
             completion_payload = completed[0].payload
             assert completion_payload.correlation_id == request_payload.correlation_id
-            # settle: the session worker must finish draining the step
-            # before close, otherwise the app worker dies mid-run_step
-            runtime = session.runtime
-            assert runtime is not None
-            for _ in range(100):
-                if app.view.pending_injections() == 0 and runtime.active_calls == 0:
-                    break
-                await pilot.pause(0.1)
             # reconcile the on-screen delegation table against the journal
             app.refresh_panels()
-            await pilot.pause(0.3)
             table = app.query_one("#delegation-table", DataTable)
-            assert table.row_count == 1
+            await wait_until(
+                pilot, lambda: table.row_count == 1, what="the delegation table got its row"
+            )
             row_keys = list(table.rows)
             cells = table.get_row(row_keys[0])
             assert str(row_keys[0].value) == request_payload.correlation_id
@@ -693,11 +780,15 @@ async def test_chat_round_trip(tmp_path: Path) -> None:
         pilot,
         session,
     ):
-        await pilot.pause(0.2)
+        await pilot.pause()
         await pilot.press("1")  # focus the chat input
         app.query_one("#chat-input", ChatInput).text = "please continue"
         await pilot.press("enter")
-        await pilot.pause(1.0)
+        await wait_until(
+            pilot,
+            lambda: "ack: continuing recon" in transcript_text(app),
+            what="the round trip's reply rendered",
+        )
         transcript = transcript_text(app)
         assert "please continue" in transcript
         assert "ack: continuing recon" in transcript
@@ -750,11 +841,15 @@ async def test_subagent_inspection_is_sanitized(
     monkeypatch.setattr(SessionView, "subagent_threads", fake_subagent_threads)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         app.state.threads = threads
         app._inspect_agent("probe_mod")
-        await pilot.pause(0.5)
         chat = app.query_one("#panel-chat", ChatPanel)
+        await wait_until(
+            pilot,
+            lambda: "result recorded" in transcript_widget_text(chat.transcript),
+            what="the delegation thread rendered in the chat panel",
+        )
         assert app.state.selected_agent == "probe_mod"
         assert app.state.thread_agent == "probe_mod"
         transcript = transcript_widget_text(chat.transcript)
@@ -798,7 +893,7 @@ async def test_finding_card_shows_raw_values_and_evidence(tmp_path: Path) -> Non
     )
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         await app._open_finding_card(FindingCardRequested(finding.id))
         await pilot.pause()
         findings = app.query_one("#panel-findings", FindingsPanel)
@@ -832,7 +927,7 @@ async def test_plans_stats_and_todos(tmp_path: Path) -> None:
     )
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         app.select_tab("panel-plans")  # the panel renders on its own tab (dirty-tab model)
         app.state.absorb({"todos": [{"content": "crawl target", "status": "in_progress"}]})
         app.refresh_panels()
@@ -893,23 +988,27 @@ async def test_approval_queue_visible_and_decision_drains_it(tmp_path: Path) -> 
         pilot,
         session,
     ):
-        await pilot.pause(0.2)
+        await pilot.pause()
         app.select_tab("panel-approvals")  # the gate lands on a shown table (dirty-tab model)
         await pilot.press("1")  # focus chat input
         app.query_one("#chat-input", ChatInput).text = "run the gated probe"
         await pilot.press("enter")
         table = app.query_one("#approval-table", DataTable)
-        request_id: str | None = None
-        for _ in range(50):  # the step returns with the interrupt → the queue fills
-            await pilot.pause(0.2)
-            if table.row_count:
-                request_id = next(iter(table.rows)).value
-                break
+        tab = app.query_one("Tab#panel-approvals", Tab)
+
+        def the_queue_shows_the_request() -> bool:
+            # the step returns with the interrupt → the queue fills (AC: badge included)
+            return table.row_count == 1 and tab.label_text == "Approvals (1)"
+
+        await wait_until(
+            pilot, the_queue_shows_the_request, what="the gated probe queued its approval"
+        )
+        request_id = next(iter(table.rows)).value
         # AC: the queue shows the pending request, badge included...
         approvals = app.query_one("#panel-approvals", ApprovalsPanel)
         assert approvals is not None
         assert table.row_count == 1
-        assert app.query_one("Tab#panel-approvals", Tab).label_text == "Approvals (1)"
+        assert tab.label_text == "Approvals (1)"
         assert request_id is not None, "the gated probe never produced an approval"
         # ...and the swarm is not blocked while the decision is pending (AC 2):
         writer = session.journal
@@ -925,19 +1024,32 @@ async def test_approval_queue_visible_and_decision_drains_it(tmp_path: Path) -> 
             correlation_id="",
             payload=TargetSetPayload(target_id=1, base_url="http://127.0.0.1:9/"),
         )
+        activity = app.query_one("#activity-log", RichLog)
         await bus.publish(envelope)
-        await pilot.pause(0.3)
-        assert "TargetSet" in richlog_text(app.query_one("#activity-log", RichLog))
+        await wait_until(
+            pilot, lambda: "TargetSet" in richlog_text(activity), what="the event reached the feed"
+        )
         # decide on the pinned card: approve → the interrupt resumes, the tool runs
         assert app.focus_approval_card(request_id) is True
         assert app.focused is app.query_one("#btn-approve", Button)
-        await pilot.press("enter")
-        await pilot.pause(1.5)
-        assert not app.query_one(ApprovalCard).display  # the card hid with the queue
-        assert table.row_count == 0  # the FIFO drained
-        assert app.query_one("Tab#panel-approvals", Tab).label_text == "Approvals"
         reader = session.reader
         assert reader is not None
+        card = app.query_one(ApprovalCard)
+        await pilot.press("enter")
+
+        async def the_approved_probe_completed() -> bool:
+            # the console's queue is a pulled snapshot: wait for the journal too
+            return (
+                not card.display
+                and table.row_count == 0
+                and tab.label_text == "Approvals"
+                and len(await reader.by_type("TaskCompleted")) == 1
+            )
+
+        await wait_until(pilot, the_approved_probe_completed, what="the approved probe completed")
+        assert not card.display  # the card hid with the queue
+        assert table.row_count == 0  # the FIFO drained
+        assert tab.label_text == "Approvals"
         decisions = await reader.by_type("OperatorDecision")
         assert [d.payload.decision for d in decisions] == ["approve"]
         assert len(await reader.by_type("TaskCompleted")) == 1
@@ -952,15 +1064,14 @@ async def test_approval_edit_form_validation(tmp_path: Path) -> None:
         pilot,
         session,
     ):
-        await pilot.pause(0.2)
+        await pilot.pause()
         await pilot.press("1")
         app.query_one("#chat-input", ChatInput).text = "run the gated probe"
         await pilot.press("enter")
-        for _ in range(50):  # the step returns with the interrupt → the queue fills
-            await pilot.pause(0.2)
-            if app.state.approvals:
-                break
-        assert app.state.approvals, "the gated probe never produced an approval"
+        # the step returns with the interrupt → the queue fills
+        await wait_until(
+            pilot, lambda: bool(app.state.approvals), what="the gated probe queued its approval"
+        )
         card = app.query_one(ApprovalCard)
         assert card.display
         assert card.head_request_id == app.state.approvals[0].request_id
@@ -975,11 +1086,15 @@ async def test_approval_edit_form_validation(tmp_path: Path) -> None:
         assert card.display
         assert not card.busy
         editor.text = '{"message": "edited-by-operator"}'
-        card.query_one("#btn-edit-save", Button).press()
-        await pilot.pause(1.5)
-        assert not card.display  # the served request's card hid with the queue
         reader = session.reader
         assert reader is not None
+        card.query_one("#btn-edit-save", Button).press()
+
+        async def the_edited_probe_completed() -> bool:
+            return not card.display and len(await reader.by_type("TaskCompleted")) == 1
+
+        await wait_until(pilot, the_edited_probe_completed, what="the edited probe completed")
+        assert not card.display  # the served request's card hid with the queue
         decisions = await reader.by_type("OperatorDecision")
         assert [d.payload.decision for d in decisions] == ["edit"]
         # the sanitized edited args rode the journaled decision (§10.3), and
@@ -1028,7 +1143,7 @@ async def test_trees_fixture_render_and_node_to_finding(tmp_path: Path) -> None:
     finding_id = await _seed_tree(session)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         app.select_tab("panel-trees")  # the tree renders on its own tab (dirty-tab model)
         await pilot.pause()
         trees = app.query_one("#panel-trees", TreesPanel)
@@ -1049,9 +1164,14 @@ async def test_trees_fixture_render_and_node_to_finding(tmp_path: Path) -> None:
         tree.move_cursor(finding_node)
         await pilot.pause()
         await pilot.press("enter")
-        await pilot.pause(0.5)
-        assert app.state.right_tab == "panel-findings"
         findings = app.query_one("#panel-findings", FindingsPanel)
+        await wait_until(
+            pilot,
+            lambda: (
+                app.state.right_tab == "panel-findings" and findings.selected_finding is not None
+            ),
+            what="the finding node opened the Findings card",
+        )
         assert findings.selected_finding is not None
         assert findings.selected_finding.id == finding_id
         card_text = static_text(findings.query_one("#finding-card", Static))
@@ -1095,7 +1215,7 @@ async def test_masking_scan_no_secret_anywhere(tmp_path: Path) -> None:
     await _seed_tree(session)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         # the card surface is the ONLY raw surface (arch §6.8):
         await app._open_finding_card(FindingCardRequested(finding.id))
         app.refresh_panels()
@@ -1188,11 +1308,11 @@ async def test_endpoint_method_markup_does_not_crash_loop(tmp_path: Path) -> Non
     await memory.upsert_endpoint(EndpointDraft(host="h2", method="[/etc/passwd]", path="/x"))
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.4)  # several worker ticks — no crash loop
-        await pilot.pause(0.4)
+        # the preload reaches the state cache over several worker ticks — no crash loop
+        await wait_until(pilot, lambda: len(app.state.endpoints) == 2, what="the endpoints loaded")
         app.select_tab("panel-endpoints")  # the table renders on its own tab (dirty-tab model)
         table = app.query_one("#endpoints-table", DataTable)
-        assert table.row_count == 2
+        await wait_until(pilot, lambda: table.row_count == 2, what="the endpoints rendered")
         methods = " | ".join(str(table.get_row(key)[2]) for key in table.rows)
         # The cell is a rich Text (literal, not markup): markup-looking
         # values cannot inject styles, so no escaping is needed on screen.
@@ -1216,17 +1336,20 @@ async def test_finding_card_markup_title_renders(tmp_path: Path) -> None:
     )
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.2)
+        await pilot.pause()
         await app._open_finding_card(FindingCardRequested(finding.id))
-        await pilot.pause(0.3)  # the worker re-renders the card — still alive
-        card_text = static_text(
-            app.query_one("#panel-findings", FindingsPanel).query_one("#finding-card", Static)
+        card = app.query_one("#panel-findings", FindingsPanel).query_one("#finding-card", Static)
+        # the worker re-renders the card — still alive, the title stays literal
+        await wait_until(
+            pilot, lambda: "[/etc/passwd]" in static_text(card), what="the finding card rendered"
         )
-        assert "[/etc/passwd]" in card_text  # literal characters (raw display)
+        assert "[/etc/passwd]" in static_text(card)  # literal characters (raw display)
     await session.close()
 
 
-async def test_markup_surfaces_render_without_markuperror(tmp_path: Path) -> None:
+async def test_markup_surfaces_render_without_markuperror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """#19↔F-13 pin: border titles, activity cells and the status line escape.
 
     Hostile (target/agent-influenced) strings flow through the trees/chat
@@ -1257,7 +1380,7 @@ async def test_markup_surfaces_render_without_markuperror(tmp_path: Path) -> Non
     )
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         # approvals status line: hostile tool/origin render as literals
         app.refresh_panels()
         await pilot.pause()
@@ -1281,7 +1404,22 @@ async def test_markup_surfaces_render_without_markuperror(tmp_path: Path) -> Non
         # the node label is a literal Text: the hostile title never opens a tag
         assert node.label.plain == "high [/node]"
         assert renderable_text(node.label).strip() == "high [/node]"
-        await pilot.pause(0.3)  # worker still ticking, console alive
+        # the console keeps running under the worker: a liveness tick passes and the
+        # session worker is still serving (not failed, not cancelled)
+        ticks = {"n": 0}
+        original_tick = app._refresh_status_bar
+
+        def counting_tick() -> None:
+            ticks["n"] += 1
+            original_tick()
+
+        # counted through the status-bar repaint ``_tick`` looks up on ``self``
+        monkeypatch.setattr(app, "_refresh_status_bar", counting_tick)
+        await wait_until(pilot, lambda: ticks["n"] >= 1, what="one liveness tick passed")
+        workers = [worker for worker in app.workers if worker.name == "_session_worker"]
+        assert len(workers) == 1
+        assert workers[0].is_running
+        assert workers[0].error is None
     await session.close()
 
 
@@ -1312,10 +1450,12 @@ async def test_cyclic_attack_graph_renders_with_cycle_marker(tmp_path: Path) -> 
     )
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.4)  # the old code crashed the worker here
+        await pilot.pause()  # the worker's first passes run over the cyclic graph
         app.select_tab("panel-trees")  # the tree renders on its own tab (dirty-tab model)
-        await pilot.pause(0.4)
         tree = app.query_one("#panel-trees", TreesPanel).tree_widget
+        await wait_until(
+            pilot, lambda: len(tree.root.children) == 1, what="the cyclic graph rendered"
+        )
         assert len(tree.root.children) == 1  # the root
         root_branch = tree.root.children[0]
         assert len(root_branch.children) == 1  # A
@@ -1340,7 +1480,7 @@ async def test_session_worker_survives_step_failure(
         pilot,
         _session,
     ):
-        await pilot.pause(0.2)
+        await pilot.pause()
 
         async def boom() -> object:
             raise RuntimeError("provider exploded")
@@ -1349,23 +1489,23 @@ async def test_session_worker_survives_step_failure(
         await pilot.press("1")
         app.query_one("#chat-input", ChatInput).text = "trigger a failing step"
         await pilot.press("enter")
-        transcript = ""
-        for _ in range(40):  # the failure surfaces as a system> chat line
-            transcript = transcript_text(app)
-            if "provider exploded" in transcript:
-                break
-            await pilot.pause(0.2)
-        assert "provider exploded" in transcript
+        # the failure surfaces as a system> chat line
+        await wait_until(
+            pilot,
+            lambda: "provider exploded" in transcript_text(app),
+            what="the step failure reached the chat",
+        )
+        assert "provider exploded" in transcript_text(app)
         monkeypatch.undo()
         app.query_one("#chat-input", ChatInput).text = "please continue"
         await pilot.press("enter")
-        transcript = ""
-        for _ in range(40):  # the loop keeps running and the step succeeds
-            transcript = transcript_text(app)
-            if "recovered reply" in transcript:
-                break
-            await pilot.pause(0.2)
-        assert "recovered reply" in transcript
+        # the loop keeps running and the step succeeds
+        await wait_until(
+            pilot,
+            lambda: "recovered reply" in transcript_text(app),
+            what="the step after the failure succeeded",
+        )
+        assert "recovered reply" in transcript_text(app)
 
 
 async def test_double_approval_press_is_guarded(tmp_path: Path) -> None:
@@ -1380,27 +1520,30 @@ async def test_double_approval_press_is_guarded(tmp_path: Path) -> None:
         pilot,
         session,
     ):
-        await pilot.pause(0.2)
+        await pilot.pause()
         app.select_tab("panel-approvals")  # the gate lands on a shown table (dirty-tab model)
         await pilot.press("1")  # focus the chat input
         app.query_one("#chat-input", ChatInput).text = "run the gated probe"
         await pilot.press("enter")
         table = app.query_one("#approval-table", DataTable)
-        for _ in range(50):  # the step returns with the interrupt → the queue fills
-            await pilot.pause(0.2)
-            if table.row_count:
-                break
+        await wait_until(
+            pilot, lambda: table.row_count == 1, what="the gated probe queued its approval"
+        )
         request_id = next(iter(table.rows)).value
         assert request_id is not None, "the gated probe never produced an approval"
         card = app.query_one(ApprovalCard)
         assert card.display
         approve = card.query_one("#btn-approve", Button)
-        approve.press()
-        card.on_button_pressed(Button.Pressed(approve))  # the repeat already in the pump
-        await pilot.pause(1.5)
-        assert not card.busy  # settled: the one decision was served
         reader = session.reader
         assert reader is not None
+        approve.press()
+        card.on_button_pressed(Button.Pressed(approve))  # the repeat already in the pump
+
+        async def the_one_decision_settled() -> bool:
+            return not card.busy and len(await reader.by_type("TaskCompleted")) == 1
+
+        await wait_until(pilot, the_one_decision_settled, what="the one decision settled")
+        assert not card.busy  # settled: the one decision was served
         decisions = await reader.by_type("OperatorDecision")
         assert [d.payload.decision for d in decisions] == ["approve"]  # exactly one
         assert len(await reader.by_type("TaskCompleted")) == 1
@@ -1415,7 +1558,7 @@ async def test_stale_approval_decision_resyncs(
         pilot,
         _session,
     ):
-        await pilot.pause(0.2)
+        await pilot.pause()
         severities: list[str | None] = []
         monkeypatch.setattr(app, "notify", lambda *a, **k: severities.append(k.get("severity")))
         await app._serve_decision(
@@ -1439,18 +1582,16 @@ async def test_decision_path_survives_transient_refresh_error(
         pilot,
         _session,
     ):
-        await pilot.pause(0.2)
+        await pilot.pause()
         await pilot.press("1")
         app.query_one("#chat-input", ChatInput).text = "run the gated probe"
         await pilot.press("enter")
         app.select_tab("panel-approvals")  # the gate lands on a shown table (dirty-tab model)
         table = app.query_one("#approval-table", DataTable)
-        request_id = None
-        for _ in range(50):
-            await pilot.pause(0.2)
-            if table.row_count:
-                request_id = next(iter(table.rows)).value
-                break
+        await wait_until(
+            pilot, lambda: table.row_count == 1, what="the gated probe queued its approval"
+        )
+        request_id = next(iter(table.rows)).value
         assert request_id is not None, "the gated probe never produced an approval"
 
         async def failing_refresh() -> None:
@@ -1475,7 +1616,7 @@ async def test_chat_send_failure_does_not_kill_the_console(
         pilot,
         session,
     ):
-        await pilot.pause(0.2)
+        await pilot.pause()
 
         async def boom(_text: str) -> None:
             raise RuntimeError("journal write failed")
@@ -1501,26 +1642,29 @@ async def test_approval_edit_accepts_nested_args(tmp_path: Path) -> None:
         pilot,
         session,
     ):
-        await pilot.pause(0.2)
+        await pilot.pause()
         await pilot.press("1")
         app.query_one("#chat-input", ChatInput).text = "run the gated probe"
         await pilot.press("enter")
-        for _ in range(50):  # the step returns with the interrupt → the queue fills
-            await pilot.pause(0.2)
-            if app.state.approvals:
-                break
-        assert app.state.approvals, "the gated probe never produced an approval"
+        # the step returns with the interrupt → the queue fills
+        await wait_until(
+            pilot, lambda: bool(app.state.approvals), what="the gated probe queued its approval"
+        )
         card = app.query_one(ApprovalCard)
         assert card.display
         card.query_one("#btn-edit", Button).press()
         await pilot.pause()
         editor = card.query_one("#approval-edit-args", TextArea)
         editor.text = json.dumps({"edited": {"X-A": "b"}, "refs": [1, 2]}, indent=0)
-        card.query_one("#btn-edit-save", Button).press()
-        await pilot.pause(1.5)
-        assert not card.display  # the served request's card hid with the queue
         reader = session.reader
         assert reader is not None
+        card.query_one("#btn-edit-save", Button).press()
+
+        async def the_edited_probe_completed() -> bool:
+            return not card.display and len(await reader.by_type("TaskCompleted")) == 1
+
+        await wait_until(pilot, the_edited_probe_completed, what="the edited probe completed")
+        assert not card.display  # the served request's card hid with the queue
         decisions = await reader.by_type("OperatorDecision")
         assert [d.payload.decision for d in decisions] == ["edit"]
 
@@ -1530,7 +1674,7 @@ async def test_idle_ticks_skip_panel_rerender(
 ) -> None:
     """Issue #33 pin: idle poll ticks do not re-render the six panels."""
     async with console(tmp_path) as (app, pilot, session):
-        await pilot.pause(0.3)
+        await pilot.pause()
         calls = {"n": 0}
         panels = [
             app.query_one(panel_id, panel_type)
@@ -1552,7 +1696,17 @@ async def test_idle_ticks_skip_panel_rerender(
 
             monkeypatch.setattr(panel, "refresh_state", counting)
         before = calls["n"]
-        await pilot.pause(0.5)  # ~5 idle poll ticks
+        ticks = {"n": 0}
+        original_tick = app._refresh_status_bar
+
+        def counting_tick() -> None:
+            ticks["n"] += 1
+            original_tick()
+
+        # the 0.2 s liveness timer captures ``_tick`` itself, but ``_tick`` looks
+        # the status-bar repaint up on ``self`` at each firing — count that.
+        monkeypatch.setattr(app, "_refresh_status_bar", counting_tick)
+        await wait_until(pilot, lambda: ticks["n"] >= 5, what="five liveness ticks passed")
         assert calls["n"] == before  # idle ticks do NOT re-render
         # a real batch still renders:
         writer = session.journal
@@ -1569,8 +1723,5 @@ async def test_idle_ticks_skip_panel_rerender(
             payload=EndpointsDiscoveredPayload(endpoints=[], out_of_scope_count=0),
         )
         await bus.publish(envelope)
-        for _ in range(20):
-            if calls["n"] > before:
-                break
-            await pilot.pause(0.1)
+        await wait_until(pilot, lambda: calls["n"] > before, what="the real batch re-rendered")
         assert calls["n"] > before

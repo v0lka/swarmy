@@ -250,7 +250,8 @@ class OutboundSecretWarnPayload(BaseModel):
     outgoing request's headers, body or query parameters. The warn never
     blocks the request (the operator passed the credential deliberately);
     it exists so the audit receipt chain (ASI10) records the leak attempt.
-    Registered as the 14th built-in type so every journal row is decodable
+    Registered as a built-in type (the 14th when added; the taxonomy has 15
+    since D47 added ``SubagentNudged``) so every journal row is decodable
     (consolidated review #29 ↔ F-5: an unregistered platform type used to
     brick resume/report/TUI decoding of the whole session).
     """

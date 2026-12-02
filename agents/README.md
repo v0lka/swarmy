@@ -7,12 +7,19 @@ contract (arch §8.7).
 ## Packaging
 
 The repository keeps the modules here; the build maps this directory into the
-wheel as `swarmy/agents`:
+wheel as `swarmy/agents` (one of four `force-include` entries — alongside
+`skills`, `resources` and `docs/userguide.md`, all four also in the sdist
+`[tool.hatch.build.targets.sdist] include` list):
 
 ```toml
 [tool.hatch.build.targets.wheel]
 packages = ["src/swarmy"]
-force-include = {"agents" = "swarmy/agents"}
+
+[tool.hatch.build.targets.wheel.force-include]
+agents = "swarmy/agents"
+skills = "swarmy/skills"
+resources = "swarmy/resources"
+"docs/userguide.md" = "swarmy/docs/userguide.md"
 ```
 
 `ModuleLoader` resolves the directory in either layout:
@@ -27,7 +34,10 @@ so a broken installation never reaches the first LLM call.
 
 New modules live here by default: `agents/<module-name>/`, written to the
 contract of `docs/development/architecture.md` §8 (the `create-swarmy-agent`
-skill scaffolds one from a plain-language description). Every directory here
+skill — repository-local under `.agents/skills/create-swarmy-agent/`
+(`SKILL.md` + `references/` + `scripts/check_module.py`), not under the
+orchestrator `skills/` container — scaffolds one from a plain-language
+description). Every directory here
 ships inside the wheel as `swarmy/agents/<module-name>`, so module names must
 be unique: a module loaded from elsewhere (`--agents-dir` or the config
 `agents_dirs`) whose name collides with one here is a load error without

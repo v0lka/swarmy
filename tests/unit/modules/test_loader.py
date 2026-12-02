@@ -674,6 +674,26 @@ def test_module_skills_route_name_must_be_a_path_segment(tmp_path: Path) -> None
     assert "also odd" not in message
 
 
+def test_fork_mode_cannot_carry_skills(tmp_path: Path) -> None:
+    """``mode: fork`` + ``skills/`` is a collected problem, not a silent no-op.
+
+    L0 replaces a fork's own skills with the orchestrator's (deepagents
+    forbids own skills under ``fork``), so the mounted route would resolve to
+    nothing for the subagent; the loader refuses the combination fail-fast
+    (arch §8.6, §16 — no silent no-ops).
+    """
+    root = tmp_path / "agents"
+    _make_module(root, "forked", frontmatter="mode: fork", skills=True)
+    _make_module(root, "isolated", skills=True)  # the default mode keeps its skills
+    factory, _calls = _recording_factory()
+    with pytest.raises(ModuleLoadError) as excinfo:
+        ModuleLoader(
+            user_dirs=[root], platform_toolset_factory=factory, include_builtins=False
+        ).load()
+    assert "forked: mode: fork cannot carry skills/" in str(excinfo.value)
+    assert "isolated: " not in str(excinfo.value)  # the isolated module has no problem
+
+
 @pytest.mark.parametrize(
     "name",
     ["crawler", "xss-detector", "e2e_crawler", "M1", "a" * 64],
@@ -785,6 +805,25 @@ def test_http_client_family_imports_are_rejected(tmp_path: Path) -> None:
     assert "imports 'httpx'" in message
     assert "imports 'aiohttp'" in message
     assert "imports 'requests'" in message
+
+
+def test_non_tool_files_get_the_same_static_scan(tmp_path: Path) -> None:
+    """ASI05: ``event_models.py``/``result.py`` are imported in-process — scanned too.
+
+    They are not tool modules (tool discovery skips them), but a forbidden
+    import in either is a collected problem exactly as in a tool file — the
+    loader executes them, so a raw-network import there is the same escape.
+    """
+    root = tmp_path / "agents"
+    _make_module(
+        root,
+        "sneaky",
+        event_models_py="import httpx\nfrom pydantic import BaseModel\n",
+        result_py="import subprocess\n",
+    )
+    message = _load_error_message(ModuleLoader(user_dirs=[root], include_builtins=False))
+    assert "event_models.py imports 'httpx'" in message
+    assert "result.py imports 'subprocess'" in message
 
 
 def test_subprocess_import_and_os_spawn_usage_are_rejected(tmp_path: Path) -> None:

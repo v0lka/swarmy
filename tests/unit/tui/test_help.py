@@ -16,6 +16,7 @@ from importlib.metadata import version as distribution_version
 from typing import TYPE_CHECKING
 
 import pytest
+from tests.helpers.textual import wait_until
 from tests.unit.tui.test_app_harness import (
     GatedModel,
     _session_with_pending_interrupt,
@@ -152,7 +153,7 @@ async def test_modal_fits_the_short_layout_regime_without_scrolling() -> None:
         await app.push_screen(
             HelpModal(active_tab="panel-trees", profile="normal", mode="interactive")
         )
-        await pilot.pause(0.2)
+        await pilot.pause()
         box = app.screen.query_one("#help-box")
         assert box.max_scroll_y == 0
         assert box.region.height <= 23
@@ -161,7 +162,7 @@ async def test_modal_fits_the_short_layout_regime_without_scrolling() -> None:
         await app.push_screen(
             HelpModal(active_tab="panel-trees", profile="normal", mode="interactive")
         )
-        await pilot.pause(0.2)
+        await pilot.pause()
         box = app.screen.query_one("#help-box")
         assert box.max_scroll_y > 0  # overflowing: the box scrolls instead of clipping
         assert box.region.width <= 80
@@ -181,7 +182,7 @@ async def test_f1_opens_the_active_tab_section_and_f1_or_escape_closes_it(
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             await pilot.press("7")  # Approvals: the active right-hand tab, its table focused
             await pilot.pause()
             assert app.state.right_tab == "panel-approvals"
@@ -228,7 +229,7 @@ async def test_stacked_chat_tab_shows_the_chat_section(tmp_path: Path) -> None:
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(99, 23)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             assert app.state.layout_mode == "narrow"
             await pilot.press("1")  # the Chat tab
             await pilot.pause()
@@ -264,10 +265,12 @@ async def test_help_does_not_pause_the_session_a_deferred_batch_renders_after_cl
     app = SwarmyTui(session, opening_goal="run the probe")
     try:
         async with app.run_test(size=(120, 44)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             runtime = session.runtime
             assert runtime is not None
-            assert runtime.active_calls == 1  # the first step is inside the model
+            await wait_until(
+                pilot, lambda: runtime.active_calls == 1, what="the first step entered the model"
+            )
             await pilot.press("f1")  # the reference opens over the running step
             await pilot.pause()
             assert isinstance(app.screen, HelpModal)
@@ -283,15 +286,22 @@ async def test_help_does_not_pause_the_session_a_deferred_batch_renders_after_cl
                 payload=EndpointsDiscoveredPayload(endpoints=[], out_of_scope_count=0),
             )
             await bus.publish(envelope)
-            await pilot.pause(0.3)
-            assert [item.type for item in app.state.feed].count("EndpointsDiscovered") == 1
+            await wait_until(
+                pilot,
+                lambda: [item.type for item in app.state.feed].count("EndpointsDiscovered") == 1,
+                what="the deferred event reached the feed",
+            )
             assert runtime.active_calls == 1  # the step goes on; the modal is not a pause
             assert isinstance(app.screen, HelpModal)
             # the step completes under the modal as well
             gate.set()
-            await pilot.pause(0.6)
-            assert runtime.active_calls == 0
-            assert app.state.turns_completed == 1
+            await wait_until(
+                pilot,
+                lambda: runtime.active_calls == 0,
+                lambda: app.state.turns_completed == 1,
+                lambda: "ack: after the gate" in transcript_text(app),
+                what="the step completed under the modal",
+            )
             assert isinstance(app.screen, HelpModal)
             # after closing, everything that arrived meanwhile is on screen
             await pilot.press("escape")
@@ -324,7 +334,7 @@ async def test_help_does_not_block_the_hitl_card_the_decision_follows_the_closin
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(120, 44)) as pilot:
-            await pilot.pause(0.2)
+            await pilot.pause()
             app.select_tab(
                 "panel-approvals"
             )  # the queue is watched on its own tab (dirty-tab model)
@@ -334,10 +344,13 @@ async def test_help_does_not_block_the_hitl_card_the_decision_follows_the_closin
             # the mission starts through the facade (the modal owns the keyboard)
             await app.view.send_operator_message("run the gated probe")
             app.state.kick()
-            await pilot.pause(1.5)
             table = app.query_one("#approval-table", DataTable)
-            assert table.row_count == 1  # the HITL card queued while the help was open
-            assert "waiting for operator approval" in status_text(app)
+            await wait_until(
+                pilot,
+                lambda: table.row_count == 1,
+                lambda: "waiting for operator approval" in status_text(app),
+                what="the gated probe queued its approval",
+            )
             assert isinstance(app.screen, HelpModal)  # nothing forced its way over it
             await pilot.press("escape")
             await pilot.pause()
@@ -345,11 +358,22 @@ async def test_help_does_not_block_the_hitl_card_the_decision_follows_the_closin
             assert table.row_count == 1  # and the request is still there to decide
             request_id = app.state.approvals[0].request_id
             await app._serve_decision(ApprovalDecision(request_id=request_id, decision="approve"))
-            await pilot.pause(1.5)
-            assert not app.query_one(ApprovalCard).display  # the card hid with the queue
-            assert table.row_count == 0  # the FIFO drained
             reader = session.reader
             assert reader is not None
+
+            async def the_approved_probe_completed() -> bool:
+                # the console's queue is a pulled snapshot: wait for the journal too
+                return (
+                    not app.query_one(ApprovalCard).display
+                    and table.row_count == 0
+                    and len(await reader.by_type("TaskCompleted")) == 1
+                )
+
+            await wait_until(
+                pilot, the_approved_probe_completed, what="the approved probe completed"
+            )
+            assert not app.query_one(ApprovalCard).display  # the card hid with the queue
+            assert table.row_count == 0  # the FIFO drained
             decisions = await reader.by_type("OperatorDecision")
             assert [item.payload.decision for item in decisions] == ["approve"]
             assert len(await reader.by_type("TaskCompleted")) == 1

@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from rich.text import Text
+from tests.helpers.textual import wait_until
 from tests.unit.tui.test_app_harness import make_session, static_text
 from textual.app import App
 from textual.widgets import DataTable, Static, Tabs, TextArea
@@ -210,7 +211,7 @@ async def test_rows_are_severity_sorted_with_colored_severity_and_the_tab_counts
     high = await _seed_finding(session, severity=Severity.HIGH, title="high one")
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         await pilot.press(
             "3"
         )  # the Findings tab first: only a shown panel renders (dirty-tab model)
@@ -235,14 +236,14 @@ async def test_rows_are_severity_sorted_with_colored_severity_and_the_tab_counts
         assert app.query_one("#tabs", Tabs).get_tab("panel-findings").label_text == "Findings (3)"
         # one click on ANY row opens its card at once (no second click needed)
         await pilot.click("#finding-table", offset=(3, 3))  # header line, then rows 0..2
-        await pilot.pause(0.3)
+        await pilot.pause()
         assert table.cursor_row == 2
         card = static_text(panel.query_one("#finding-card", Static))
         assert "low one" in card
         # the header and a repeat click on the same row change nothing
         await pilot.click("#finding-table", offset=(3, 0))  # the header
         await pilot.click("#finding-table", offset=(3, 3))  # the row already under the cursor
-        await pilot.pause(0.3)
+        await pilot.pause()
         assert table.cursor_row == 2
         assert "low one" in static_text(panel.query_one("#finding-card", Static))
         # a redundant repaint with unchanged rows does not rebuild the table
@@ -250,13 +251,17 @@ async def test_rows_are_severity_sorted_with_colored_severity_and_the_tab_counts
         table = panel.query_one("#finding-table", DataTable)
         before = list(table.rows)
         app.refresh_panels()
-        await pilot.pause(0.2)
+        await pilot.pause()
         assert list(table.rows) == before
         assert panel.selected_finding is not None
         assert panel.selected_finding.title == "low one"
         # the endpoint map lives on its own tab (D46(3)) and still counts the row
         app.select_tab("panel-endpoints")
-        await pilot.pause(0.2)
+        await wait_until(
+            pilot,
+            lambda: app.query_one("#endpoints-table", DataTable).row_count == 1,
+            what="the Endpoints tab rendered the published endpoint",
+        )
         assert app.query_one("#endpoints-table", DataTable).row_count == 1
     await session.close()
 
@@ -285,7 +290,7 @@ async def test_enter_opens_the_card_and_v_shows_the_raw_evidence_file(tmp_path: 
     async with app.run_test(size=(120, 44)) as pilot:
         await pilot.press("3")  # the Findings tab: the digit focuses its table
         await pilot.press("enter")  # the only row → its card
-        await pilot.pause(0.3)
+        await pilot.pause()
         panel = app.query_one("#panel-findings", FindingsPanel)
         assert panel.selected_finding is not None
         assert panel.selected_finding.id == finding.id
@@ -303,7 +308,7 @@ async def test_enter_opens_the_card_and_v_shows_the_raw_evidence_file(tmp_path: 
         assert SECRET_VALUE not in card
         # v: the read-only raw viewer — evidence is byte-exact by design, unmasked
         await pilot.press("v")
-        await pilot.pause(0.3)
+        await pilot.pause()
         viewer = app.screen
         assert isinstance(viewer, EvidenceViewer)
         area = viewer.query_one("#evidence-text", TextArea)
@@ -318,7 +323,7 @@ async def test_enter_opens_the_card_and_v_shows_the_raw_evidence_file(tmp_path: 
         assert chat_draft == ""  # the key never doubled into the chat draft
         # escape closes the viewer
         await pilot.press("escape")
-        await pilot.pause(0.3)
+        await pilot.pause()
         assert not isinstance(app.screen, EvidenceViewer)
         assert len(app.screen_stack) == 1
     await session.close()
@@ -333,11 +338,11 @@ async def test_viewer_arrows_switch_between_the_finding_s_evidence_files(tmp_pat
     unit = session.session_dir / "evidence" / "ev-1"
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         app.query_one("#panel-trees", TreesPanel).post_message(FindingCardRequested(finding.id))
-        await pilot.pause(0.4)
+        await pilot.pause()
         await pilot.press("v")  # the app focused the finding table for the card
-        await pilot.pause(0.3)
+        await pilot.pause()
         viewer = app.screen
         assert isinstance(viewer, EvidenceViewer)
         assert viewer.path == str(unit / "request.txt")
@@ -367,27 +372,31 @@ async def test_v_without_a_card_or_evidence_only_notifies_and_the_tab_count_is_l
     session = await make_session(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         tab = app.query_one("#tabs", Tabs).get_tab("panel-findings")
         assert tab.label_text == "Findings"  # nothing recorded yet
         await pilot.press("3")
         await pilot.press("v")  # no card open
-        await pilot.pause(0.2)
+        await pilot.pause()
         assert len(app.screen_stack) == 1
         # a finding without evidence files, seeded live like the platform would
         finding = await _seed_finding(session)
         await app.state.refresh()  # the snapshot re-pull the worker would do
         app.refresh_panels()
-        await pilot.pause(0.2)
+        await wait_until(
+            pilot,
+            lambda: tab.label_text == "Findings (1)",
+            what="the tab label counted the published finding",
+        )
         assert tab.label_text == "Findings (1)"
         await pilot.press("enter")
-        await pilot.pause(0.2)
+        await pilot.pause()
         card = static_text(app.query_one("#finding-card", Static))
         assert finding.title in card
         assert "GET /q?q=EVIL_XSS_PAYLOAD" in card  # the step is there...
         assert card.count("none recorded") == 1  # ...the evidence list is not
         await pilot.press("v")  # the card has no evidence files: a notice, not a modal
-        await pilot.pause(0.2)
+        await pilot.pause()
         assert len(app.screen_stack) == 1
     await session.close()
 
@@ -403,7 +412,7 @@ async def test_card_request_parks_the_cursor_and_the_card_follows_the_row(tmp_pa
     high = await _seed_finding(session, severity=Severity.HIGH, title="high one")
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         await pilot.press(
             "3"
         )  # the Findings tab first: only a shown panel renders (dirty-tab model)
@@ -412,7 +421,16 @@ async def test_card_request_parks_the_cursor_and_the_card_follows_the_row(tmp_pa
         assert [key.value for key in table.rows] == [str(high.id), str(low.id)]
         # the Attack Trees panel posts exactly this message for a finding node
         app.query_one("#panel-trees", TreesPanel).post_message(FindingCardRequested(low.id))
-        await pilot.pause(0.5)
+        await wait_until(
+            pilot,
+            lambda: (
+                app.state.active_tab == "panel-findings"
+                and panel.selected_finding is not None
+                and panel.selected_finding.id == low.id
+                and table.cursor_row == 1
+            ),
+            what="the finding card request opened the Findings tab",
+        )
         assert app.state.active_tab == "panel-findings"  # the Findings tab is shown
         assert panel.selected_finding is not None
         assert panel.selected_finding.id == low.id
@@ -424,7 +442,7 @@ async def test_card_request_parks_the_cursor_and_the_card_follows_the_row(tmp_pa
         await memory.update_finding_status(low.id, FindingStatus.VERIFIED)
         await app.state.refresh()  # the worker's snapshot re-pull before a panel pass
         app.refresh_panels()
-        await pilot.pause(0.2)
+        await pilot.pause()
         assert table.cursor_row == 1
         assert panel.selected_finding is not None
         assert panel.selected_finding.status == FindingStatus.VERIFIED
@@ -468,7 +486,7 @@ async def test_panel_without_a_tab_strip_refreshes_and_opens_cards() -> None:
         # ``v`` on that card: the file does not exist — the viewer says so, esc closes
         panel.focus()
         await pilot.press("v")
-        await pilot.pause(0.2)
+        await pilot.pause()
         viewer = app.screen
         assert isinstance(viewer, EvidenceViewer)
         assert viewer.path == "/nope/request.txt"
@@ -482,7 +500,7 @@ async def test_panel_without_a_tab_strip_refreshes_and_opens_cards() -> None:
             "[cannot read evidence file"
         )
         await pilot.press("escape")
-        await pilot.pause(0.2)
+        await pilot.pause()
         assert not isinstance(app.screen, EvidenceViewer)
 
 

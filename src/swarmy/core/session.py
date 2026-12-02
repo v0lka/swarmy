@@ -40,6 +40,7 @@ from swarmy.core.hitl import (
     ApprovalDecision,
     ApprovalQueue,
 )
+from swarmy.core.mcp import MCPError, load_mcp_tools, tool_callable
 from swarmy.core.nudges import DelegationRegistry, NudgeInbox, NudgeMiddleware
 from swarmy.core.prompts import build_orchestrator_prompt
 from swarmy.core.runtime import (
@@ -63,6 +64,7 @@ from swarmy.events.models import (
 )
 from swarmy.guardrails.invariants import InvariantLayer, session_invariants
 from swarmy.guardrails.judge import JudgeEscalationRegistry, LlmJudge
+from swarmy.guardrails.models import RiskClass
 from swarmy.guardrails.pipeline import GuardrailPipeline, tool_args_digest
 from swarmy.memory.models import (
     Endpoint,
@@ -100,8 +102,9 @@ if TYPE_CHECKING:
 
     from langchain_core.language_models.chat_models import BaseChatModel
 
+    from swarmy.core.mcp import MCPTool
     from swarmy.events.models import GuardrailBlockedPayload
-    from swarmy.guardrails.models import BlockedFeedback, RiskClass, Verdict
+    from swarmy.guardrails.models import BlockedFeedback, Verdict
     from swarmy.guardrails.pipeline import JudgeBand
     from swarmy.modules.registry import ModuleRegistry
 
@@ -280,6 +283,9 @@ class Session:
         self.nudges: NudgeInbox | None = None
         self._emit: EmitEventTool | None = None
         self._orchestrator_tools: dict[str, Callable[..., object]] = {}
+        # D50: the listed MCP tools bound to the orchestrator graph (the
+        # BaseTool objects themselves); the registry holds their callable view.
+        self._mcp_tools: list[MCPTool] = []
         self._report_tool_factory: ReportToolFactory | None = None
         # F-18: live judge escalation id → durable gate-fact id (facts row).
         # Keys are per-process; the fact ids are the durable identity replay
@@ -481,7 +487,7 @@ class Session:
             profile=self.config.profile,
             mode=mode,  # type: ignore[arg-type]
             system_prompt=self._orchestrator_prompt(),
-            orchestrator_tools=list(self._orchestrator_tools.values()),
+            orchestrator_tools=self._orchestrator_tool_list(),
             subagents=self._require(self.modules).subagent_dicts(),
             pipeline=self._orchestrator_pipeline(),
             projector=self._require(self.projector),
@@ -750,6 +756,28 @@ class Session:
                 self._require(self.tool_registry).register(
                     ToolSpec(name=name, fn=fn, owner=PLATFORM_OWNER, source=BUILTIN_SOURCE)
                 )
+        # 7b. Remote MCP servers (D50, arch §9.1): the configured servers'
+        #     tools join the orchestrator toolset as destructive-class
+        #     platform tools — listed fail-fast here (an unreachable server
+        #     is a start failure, arch §16 invariant 10), gated by every
+        #     profile (arch §7.2) and passing the guardrail pipeline and the
+        #     projector like every other tool. The registry's duplicate check
+        #     covers a clash with a platform or module tool name.
+        mcp_tools = await self._load_mcp_tools()
+        if mcp_tools:
+            self._require(self.tool_registry).register_many(
+                [
+                    ToolSpec(
+                        name=tool.name,
+                        fn=tool_callable(tool),
+                        owner=PLATFORM_OWNER,
+                        source=f"mcp:{server}",
+                        risk_class=RiskClass.DESTRUCTIVE,
+                    )
+                    for server, tool in mcp_tools
+                ]
+            )
+            self._mcp_tools = mcp_tools
         # 8. Orchestrator skills (arch §8.6): the shipped ``<repo>/skills/``
         # container, validated fail-fast before the graph exists; ``None``
         # (no container / no skill) compiles the engine without the L0
@@ -763,7 +791,7 @@ class Session:
         checkpointer_connection = await database.connection("checkpointer")
         self.engine = Engine.build(
             system_prompt=self._orchestrator_prompt(),
-            orchestrator_tools=list(self._orchestrator_tools.values()),
+            orchestrator_tools=self._orchestrator_tool_list(),
             subagents=self._require(self.modules).subagent_dicts(),
             pipeline=self._orchestrator_pipeline(),
             projector=self._require(self.projector),
@@ -816,6 +844,27 @@ class Session:
     def _require_emit(self) -> EmitEventTool:
         """Non-null view of the platform emit callable."""
         return self._require(self._emit)
+
+    async def _load_mcp_tools(self) -> list[MCPTool]:
+        """List the configured MCP servers' tools (D50) as a typed start failure.
+
+        The adapter's own failure types are wrapped into :class:`SessionError`
+        so the CLI renders them in the one fail-fast report (arch §4.5).
+        """
+        try:
+            return await load_mcp_tools(self.config.mcp_servers)
+        except MCPError as exc:
+            raise SessionError(str(exc)) from exc
+
+    def _orchestrator_tool_list(self) -> list[object]:
+        """The tools bound to the orchestrator graph: platform toolset + MCP tools (D50).
+
+        The platform callables come from the (mode-dependent) orchestrator
+        toolset; the listed MCP ``BaseTool`` objects ride along unchanged, so a
+        ``set_mode`` recompilation keeps them (arch §9.5) exactly like the
+        initial assembly (arch §9.1).
+        """
+        return [*self._orchestrator_tools.values(), *(tool for _, tool in self._mcp_tools)]
 
     async def _wire_scope_contours(self) -> None:
         """Feed the out-of-scope-target invariant (Issue #8 ↔ F-1, arch §6.3).
@@ -1307,9 +1356,11 @@ class Session:
     def _http_events(self, emit: EmitEventTool) -> HttpClientEvents:
         """The ``HttpClientEvents`` wiring over the session journal + bus.
 
-        ``GuardrailBlocked`` rides the registered taxonomy (journal-first);
-        the outbound-secret warn has no v0.1 journal type (see the T1.4
-        notes) and is appended journal-only for audit.
+        ``GuardrailBlocked`` and the outbound-secret warn both ride the
+        registered taxonomy (``OutboundSecretWarn`` is a built-in type, so
+        every journal row stays decodable on resume, in the report and in the
+        TUI): the deny is published journal-first and fanned out, the warn is
+        appended journal-only for audit (no bus fan-out).
         """
         session = self
 

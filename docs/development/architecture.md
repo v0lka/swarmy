@@ -2,7 +2,7 @@
 
 - **Version:** 0.1-draft
 - **Date:** 2026-11-25
-- **Basis:** [spec.md](spec.md) v0.3-draft — adopted decisions D1–D22, phases F0–F6
+- **Basis:** [spec.md](spec.md) v0.6-draft — adopted decisions D1–D50, phases F0–F6
 - **Status:** design document; detail sufficient to implement the codebase
 - **Languages:** English (documentation, code, identifiers, CLI, UI)
 
@@ -11,7 +11,7 @@
 ## 1. Purpose and reading rules
 
 The specification (`spec.md`) fixes **what** is built and **why** (principles P1–P5,
-decisions D1–D22). This document fixes **how** the specification maps onto code: the
+decisions D1–D50). This document fixes **how** the specification maps onto code: the
 set of packages, types, interfaces, pipelines, data schemas and the responsibilities
 of each component.
 
@@ -42,6 +42,7 @@ Document rules:
 │     `<repo>/agents`, in the distribution — `swarmy/agents`)          │
 ├──────────────────────────────────────────────────────────────────────┤
 │ L0  Harness: deepagents >=0.7.41,<0.8 (LangChain + LangGraph)        │
+│     + langchain-mcp-adapters (remote MCP tools, D50)                 │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -59,7 +60,7 @@ points:
 | `skills` parameter / `SubAgent` skills | skills per the agentskills.io spec — the orchestrator's repository-root `skills/` container (`/skills/`) and each module's `skills/` (`/module-skills/<name>/`); both are **virtual composite routes**, never disk paths (AD-10) | `core/skills.py`, `core/engine.py` (composite); `modules/loader.py` (module routes) |
 | `backend` parameter (`CompositeBackend` over `StateBackend` + read-only `FilesystemBackend` routes) | disk access for the skills containers only (`/skills/` and `/module-skills/<name>/` virtual routes) | `core/skills.py`, `core/engine.py` |
 | `model` parameter (`"provider:model"`) | any tool-calling models (D1) | `core/engine.py` |
-| deepagents MCP support | platform MCP servers | `core/engine.py`, session config |
+| `tools=` parameter (adapter-loaded tools) | remote MCP servers (D50): `langchain-mcp-adapters` lists the configured servers' tools at composition; they join the orchestrator toolset as destructive-gated platform tools | `core/mcp.py`, `core/session.py` (step 7b), `core/engine.py` (`tools=`), session config `mcp_servers`; AD-14 — deepagents 0.7.41 itself has no MCP facility |
 
 Additional layer rules:
 
@@ -89,10 +90,11 @@ Additional layer rules:
 |-----------|---------|----------------|------|
 | `Session` | `core/session.py` | composition root; lifecycle: open/resume/close | all components below |
 | `SessionConfig` | `core/config.py` | session config schema, loading, profile and limit resolution | config objects (Pydantic) |
-| `Database` | `core/database.py` | single aiosqlite connection to `memory.sqlite`, WAL, migrations | connection, write lock |
+| `Database` | `core/database.py` | one dedicated aiosqlite connection per subsystem to `memory.sqlite` (`connection(subsystem)`, AD-6), WAL, migrations | connections, write lock |
 | `Engine` | `core/engine.py` | `create_deep_agent` assembly (orchestrator + subagents + checkpointer) | compiled graph |
 | `OrchestratorSkills` | `core/skills.py` | the repository-root `skills/` container: resolution, fail-fast validation (§8.6); with `build_skills_backend`/`module_skills_routes` it also assembles the composite every skills container is mounted through (orchestrator `/skills/` + module `/module-skills/<name>/` routes) | validated skill names, the composite backend |
 | `OrchestratorRuntime` | `core/runtime.py` | three orchestrator loops (§9.2), single-writer for the graph | notification queue, graph tasks |
+| `CorrelationMiddleware` | `core/runtime.py` | `task()` correlation, delegation ledger, nudge drain (§9.4) | — (borrows the session's `DelegationRegistry`/`NudgeInbox`) |
 | `ApprovalQueue` | `core/hitl.py` | queue of HITL interrupts, resume decisions, profiles → `interrupt_on` | pending interrupts |
 | `EventBus` | `events/bus.py` | in-memory asyncio pub/sub | subscriptions, subscriber queues |
 | `EventRegistry` | `events/models.py` | taxonomy: type name → payload model | event type registry |
@@ -153,10 +155,10 @@ tools and the guardrail pipeline. Modules do not access these subsystems directl
 | `swarmy.tools.*` | `memory.models`, `events.*`, `guardrails.models` | `core`, `modules`, `tui` |
 | `swarmy.guardrails.*` | `tools.scope`, `tools.limits`, `tools.projector` (the pipeline's masked args digests, §6.8), `events.models` | `memory.store` (models only), `tui` |
 | `swarmy.modules.*` | `guardrails.pipeline`, `guardrails.dsl`, `guardrails.models`, `events.models`, `tools.registry`, `tools.projector`, `tools.errors` (the two documented L0 wrappers it assembles onto every subagent), `core.nudges` (the per-subagent `NudgeMiddleware` hook, §9.4) | `core.engine`, `tui` |
-| `swarmy.core.*` | all L1 packages (except `tui`, `report`) | `swarmy.tui`, `swarmy.cli` (the interface layer never reaches back down) |
+| `swarmy.core.*` | all L1 packages (except `tui`, `report`) | `swarmy.tui`, `swarmy.report`, `swarmy.cli` (the interface layer never reaches back down; `tests/unit/test_architecture.py` pins all three) |
 | `swarmy.report` | `memory.store` (read-only) | `core`, `tools`, `tui` |
 | `swarmy.tui` | `core.session` (only the `SessionView` facade, §10.2), `events.models`, `memory.models` (the leaf) | L0, every other `core` module |
-| `swarmy.cli` | `core`, `tui` | — |
+| `swarmy.cli` | `core`, `tui` | L0 (the CLI start pulls no L0 stack before a config is chosen — `forbid_l0=True` in `tests/unit/test_architecture.py`) |
 
 Two modules in `tools/` are **documented L0 wrappers** and the one exception to the
 `tools.*` row's L0 ban: `tools/projector.py` (`ProjectorMiddleware` on the post-tool-call
@@ -190,11 +192,13 @@ swarmy2/
 ├── LICENSE                         # MIT
 ├── .github/workflows/ci.yml        # platform CI matrix + coverage gate (§15.4)
 ├── docs/
+│   ├── userguide.md                # operator guide; ships as swarmy/docs/userguide.md (start-screen help, D48)
 │   └── development/
 │       ├── spec.md                 # specification (what/why)
 │       ├── architecture.md         # this document (how)
-│       ├── roadmap.md              # work plan: milestones → phases → tasks
-│       └── consistency-check-2026-11-25.md  # document cross-check report
+│       └── roadmap.md              # work plan: milestones → phases → tasks
+├── resources/
+│   └── logo.ascii                  # the start screen's animated logo; ships as swarmy/resources (§10.1)
 ├── src/
 │   └── swarmy/
 │       ├── __init__.py             # __version__
@@ -205,7 +209,8 @@ swarmy2/
 │       │   ├── session.py          # Session: composition root, open/resume/close
 │       │   ├── database.py         # Database: aiosqlite, WAL, migrations (§4.3)
 │       │   ├── engine.py           # Engine: create_deep_agent, checkpointer (§9.1)
-│       │   ├── runtime.py          # OrchestratorRuntime: loops, single-writer (§9.2)
+│       │   ├── mcp.py              # remote MCP servers (D50, AD-14): URL → adapter connection, fail-fast tool listing, registry callable view
+│       │   ├── runtime.py          # OrchestratorRuntime + CorrelationMiddleware: loops, single-writer, task() correlation (§9.2, §9.4)
 │       │   ├── hitl.py             # ApprovalQueue, profiles → interrupt_on (§7)
 │       │   ├── nudges.py           # DelegationRegistry, NudgeInbox, NudgeMiddleware — the nudge path (§9.4)
 │       │   ├── prompts.py          # orchestrator system prompt, notification templates
@@ -242,7 +247,8 @@ swarmy2/
 │       ├── modules/
 │       │   ├── manifest.py         # AgentModuleManifest (§8.2)
 │       │   ├── loader.py           # ModuleLoader (§8.3)
-│       │   └── registry.py         # ModuleRegistry (§8.4)
+│       │   ├── registry.py         # ModuleRegistry (§8.4)
+│       │   └── generalist.py       # the virtual generalist: in-code manifest + prompt (§8.8)
 │       ├── report/
 │       │   ├── generator.py        # ReportGenerator (§11)
 │       │   └── templates/
@@ -283,8 +289,10 @@ swarmy2/
 └── tests/
     ├── unit/                       # mirror the packages; gate ≥ 85% (§15)
     ├── integration/                # end-to-end scenarios; gate ≥ 70%
+    ├── helpers/                    # shared test doubles: fake models, module fixtures, sessions, `wait_until` (§15.1)
     └── fixtures/
-        └── echo_app/               # local echo app for integration tests
+        ├── echo_app/               # local echo app for integration tests
+        └── modules/dummy/          # the stub module of the loader smoke tests
 ```
 
 Notes:
@@ -302,8 +310,10 @@ Notes:
   inside their module directory (`agents/<module>/skills/`) and are mounted
   read-only through the same composite under `/module-skills/<name>/` (AD-10);
   the two containers are independent.
-- `docs/` is not part of the distribution; the package is built from `src/swarmy` +
-  `agents`.
+- Of `docs/`, only `userguide.md` is part of the distribution (`docs/userguide.md` →
+  `swarmy/docs/userguide.md`, the start screen's help text — D48); the package is
+  otherwise built from `src/swarmy` + `agents` + `skills` + `resources`
+  (`resources/logo.ascii` → `swarmy/resources`, the start screen's logo).
 
 ### 3.2. `pyproject.toml`
 
@@ -311,14 +321,15 @@ Notes:
 |---------|----------|
 | `[project]` | `name = "swarmy"`, `license = "MIT"`, `requires-python = ">=3.11,<4.0"` |
 | `[project.scripts]` | `swarmy = "swarmy.cli:main"` |
-| `[project] dependencies` | `deepagents>=0.7.41,<0.8` (D18), `pydantic>=2,<3` (D9), `httpx`, `textual`, `rich`, `jinja2>=3.1`, `aiosqlite`, `langgraph-checkpoint-sqlite` |
-| `[dependency-groups] dev` | `pytest`, `pytest-asyncio`, `pytest-cov`, `pytest-timeout` (the hang guard of §15.1), `ruff`, `ty` (type checker; the fallback is `mypy`, chosen in F0), `aiohttp` (fixture echo app) |
-| `[tool.hatch.build.targets.wheel]` | `packages = ["src/swarmy"]`, `force-include = {"agents" = "swarmy/agents", "skills" = "swarmy/skills"}` — the built-in modules and the orchestrator skills container from the repository root are shipped inside the package |
-| `[tool.hatch.build.targets.sdist]` | `include = ["src/swarmy", "agents", "skills", "README.md", "LICENSE", "pyproject.toml"]` — module sources and the skills container are included in the sdist |
-| `[tool.ruff]` | strict rule set in the spirit of upstream deepagents: no `Any` in domain code (`ANN401`), mandatory annotations, `I`, `UP`, `B` |
-| `[tool.ty]` / `[tool.mypy]` | strict: `disallow_any_explicit`, `disallow_untyped_defs`, `warn_return_any` |
-| `[tool.pytest.ini_options]` | `asyncio_mode = "auto"`, markers `unit` / `integration`, `timeout = 120` with `timeout_method = "thread"` (§15.1) |
-| `[tool.coverage.*]` | two report sources: `tests/unit` → threshold 85, `tests/integration` → 70 (`--cov-fail-under` in separate CI commands, D22) |
+| `[project] dependencies` | `deepagents>=0.7.41,<0.8` (D18), `pydantic>=2,<3` (D9), `httpx`, `textual`, `rich`, `jinja2>=3.1`, `aiosqlite`, `langgraph-checkpoint-sqlite`, `pyyaml>=6.0` (guardrails.yaml DSL + `AGENT.md` frontmatter, §6.6/§8.2), `langchain-mcp-adapters>=0.1.0` (D50: remote MCP server tools, AD-14) |
+| `[dependency-groups] dev` | `pytest`, `pytest-asyncio`, `pytest-cov`, `pytest-timeout` (the hang guard of §15.1), `ruff`, `ty` + `mypy` (the type checker and its declared fallback, chosen in F0), `aiohttp` (fixture echo app) |
+| `[dependency-groups] demo` (optional) | `langchain-deepseek>=1.0` — the `demos/` provider; not installed by default, added by `scripts/run/` and `make run` (`uv run --group demo`) |
+| `[tool.hatch.build.targets.wheel]` | `packages = ["src/swarmy"]`, `force-include = {"agents" = "swarmy/agents", "skills" = "swarmy/skills", "resources" = "swarmy/resources", "docs/userguide.md" = "swarmy/docs/userguide.md"}` — the built-in modules, the orchestrator skills container, the start screen's logo and the user guide from the repository root are shipped inside the package |
+| `[tool.hatch.build.targets.sdist]` | `include = ["src/swarmy", "agents", "skills", "resources", "docs/userguide.md", "README.md", "LICENSE", "pyproject.toml"]` — module sources, the skills container, the logo and the user guide are included in the sdist |
+| `[tool.ruff]` | `line-length = 100`, `target-version = "py311"`, `src = ["src", "tests"]`; `[tool.ruff.lint] select = ["E", "W", "F", "I", "UP", "B", "ANN", "ASYNC", "C4", "PT", "TC", "PTH", "RUF"]`, `ignore = ["E501"]` — the strict set in the spirit of upstream deepagents: mandatory annotations, no `Any` in domain code (`ANN401`). `[tool.ruff.lint.per-file-ignores]` exempts `ANN401` only for `src/swarmy/core/engine.py` (the untyped L0 seam) and `tests/**`; `flake8-type-checking.runtime-evaluated-base-classes = ["pydantic.BaseModel"]` (Pydantic evaluates field annotations at class creation — D9); `flake8-annotations`: `mypy-init-return = true`, `allow-star-arg-any = false`, `suppress-dummy-args = true`; `isort.known-first-party = ["swarmy"]` |
+| `[tool.ty]` | `[tool.ty.src] include = ["src"]`; `[tool.ty.rules]`: `possibly-unresolved-reference = "warn"`, `import-not-found = "error"`; there is no `[tool.mypy]` section — the declared fallback runs with mypy defaults (`make typecheck TYPECHECKER=mypy`) |
+| `[tool.pytest.ini_options]` | `asyncio_mode = "auto"`, `asyncio_default_fixture_loop_scope = "function"`, `testpaths = ["tests"]`, `addopts = ["-ra", "--strict-markers", "--strict-config"]`, markers `unit` / `integration`, `timeout = 120` with `timeout_method = "thread"` (§15.1) |
+| `[tool.coverage.*]` | `[tool.coverage.run] source = ["src/swarmy"], branch = true`; `[tool.coverage.report] show_missing = true` with the point-only `exclude_lines` of §15.1 (`pragma: no cover`, `if TYPE_CHECKING:`, `raise NotImplementedError`, the `__main__` guard, `@abstractmethod`); the two thresholds — 85 (unit) and 70 (integration) — are the two `--cov-fail-under` commands of the Makefile/CI (`test-unit` / `test-integration`), not a pyproject setting (D22) |
 
 **AD-2.** `aiosqlite` and `langgraph-checkpoint-sqlite` are added to the list of runtime
 dependencies in spec §11: the "SQLite checkpointer + one file per session" decision
@@ -339,8 +350,11 @@ A session is a portable directory (spec §6.1):
 └── report.md           # report draft (§11)
 ```
 
-`session.yaml` is written at start (and when the scope changes through HITL) and serves
-as the source of truth for "what the session actually worked with".
+`session.yaml` is written once, at start, after composition succeeds (`Session.open` →
+`_write_snapshot`, so a failed start leaves no snapshot) and serves as the source of
+truth for "what the session actually worked with"; `Session.extend_scope` journals the
+operator decision but never rewrites it (D28). The snapshot carries `mcp_servers` too:
+a resumed session re-lists the snapshotted servers (D50).
 `memory.sqlite-wal/-shm` are temporary WAL files; they end up in the session archive
 after a correct close (WAL checkpoint).
 
@@ -357,13 +371,16 @@ end up in it in any form. In the session config, secrets are addressed by name
 swarmy <session-config.yaml> [--agents-dir PATH]... [--profile paranoid|normal|yolo]
        [--mode interactive|mission] [--model provider:model] [--session-dir PATH]
        [--goal-file PATH]
-swarmy --resume <session-dir>
+swarmy --resume <session-dir> [--model provider:model]
 swarmy --version
+swarmy                                  # no arguments: the start screen (§10.1, D48)
 ```
 
 The CLI only prepares `SessionConfig` and launches the TUI application; all the logic
-is in L1. Headless mode is out of scope for v0.1 (spec §1.4): `cli.py` always starts
-`SwarmyTui`.
+is in L1. A launch without arguments opens the start screen (§10.1, D48) — the config
+picker, help and exit; no L0 stack is imported before a config is chosen. Headless
+mode is out of scope for v0.1 (spec §1.4): `cli.py` always brings up the TUI
+(`SwarmyHome` → `SwarmyTui`).
 
 **Opening goal.** A goal file — `--goal-file PATH`, or by convention `goal.md` lying
 next to the session config when the flag is absent — is read by the CLI (UTF-8,
@@ -373,8 +390,12 @@ opening_goal=...)`. On mount the console journals it as the first `OperatorMessa
 through the same `SessionView.send_operator_message` path as a typed chat message,
 so the worker's first pass runs the orchestrator step: the mission starts without
 typing. Without a goal file the console waits for the chat; `--resume` never
-auto-starts (the goal is already in the journal) and rejects `--goal-file`. The demo
-launchers (`scripts/run`) pass `<demo>/goal.md` in `--tui` mode too (D41).
+auto-starts (the goal is already in the journal). The resume path rebuilds the
+session from the folder's own `session.yaml` and honors **only** `--model`: combined
+with a config path, `--goal-file` or any fresh-start override (`--profile`, `--mode`,
+`--agents-dir`, `--session-dir`) it is a usage error (exit 2) — never a quiet fallback
+to the snapshotted values. The demo launchers (`scripts/run`) pass `<demo>/goal.md`
+in `--tui` mode too (D41).
 
 **Existing session folder (D49).** A fresh start on a folder that already holds
 `memory.sqlite` is not a fail-fast exit: `Session.open` raises the typed
@@ -423,7 +444,7 @@ class ScopeEntry(BaseModel):
     id: int
     kind: Literal["domain", "ip_subnet", "port", "scheme"]
     value: str                       # domain: "example.com"; subnet: "10.0.0.0/24"; port: "443"; scheme: "https"
-    origin: Literal["config", "operator"]   # addition — only through OperatorDecision (§7.5)
+    origin: Literal["config", "operator"]   # addition — only through OperatorDecision (§7.3)
 
 class Endpoint(BaseModel):
     id: int
@@ -523,10 +544,13 @@ controlled by `ResourceLimiter` limits.
 
 ### 4.4. MemoryStore API
 
-`MemoryStore` methods are typed functions over the tables; every public method
-corresponds to a platform tool in `tools/platform.py` (`memory_*` prefix; the exception
-is the verification tool `update_finding_status`, §6.1): argument validation in the tool
-is performed by Pydantic models before the store is called.
+`MemoryStore` methods are typed functions over the tables. Each of the eight platform
+tools in `tools/platform.py` (`memory_*` + the verification tool `update_finding_status`,
+§6.1) wraps exactly one store method, and the tool performs the argument validation with
+Pydantic models before the store is called. The reverse does not hold — several public
+methods have no tool and are called by the platform itself: `save_target` (`Session`
+composition, §13.1), `add_evidence` (`EvidenceRecorder`, §6.2), `list_attack_nodes` /
+`list_attack_edges` / `list_parameters` (TUI and report, read-only).
 
 | MemoryStore method | Tool | Semantics |
 |--------------------|------|-----------|
@@ -541,6 +565,10 @@ is performed by Pydantic models before the store is called.
 | `list_endpoints(filter) → list[Endpoint]` | — (TUI/report) | read-only |
 | `list_findings(status?, severity?) → list[Finding]` | — (TUI/report) | read-only |
 | `list_facts(subject) → list[Fact]` | — (core replay mechanics) | read-only: full dump of one subject in row order (D39) |
+| `save_target(base_url) → Target` | — (Session composition) | the single target row of a fresh session; `TargetSet` is published by the session, not the store (§13.1) |
+| `add_evidence(EvidenceDraft) → Evidence` | — (`EvidenceRecorder`) | evidence record of an HTTP exchange (§6.2); `memory_save_finding` only links it by `evidence_refs` |
+| `list_attack_nodes() → list[AttackNode]` / `list_attack_edges() → list[AttackEdge]` | — (TUI/report) | read-only: the whole tree for the Attack Trees tab and the report |
+| `list_parameters(endpoint_id) → list[Parameter]` | — (report) | read-only: the parameters of one endpoint |
 
 `SearchHit` = `{entity_type, id, title_snippet, score}`. All mutating methods publish
 a platform event (`EndpointsDiscovered`/`EndpointUpdated` in `upsert_endpoint`, the
@@ -550,17 +578,21 @@ others as needed) — §5.5: the platform creates the event.
 
 ```python
 class SearchIndex(Protocol):
-    async def index_up(entity_type: EntityType, doc_id: int, text: str) -> None: ...
-    async def search(query: str, entity_types: list[EntityType] | None,
+    async def index_up(entity_type: SearchableEntity, doc_id: int, text: str) -> None: ...
+    async def search(query: str, entity_types: list[SearchableEntity] | None,
                      limit: int) -> list[SearchHit]: ...
 ```
 
 The v0.1 implementation is `Fts5SearchIndex`: FTS5 virtual tables with `title, body`
 columns; synchronization is `AFTER INSERT/UPDATE` triggers. Ranking: bm25 + a boost for
 matches in `title`. Phase 2 is `VecSearchIndex` (sqlite-vec, version pinned because of
-its pre-v1 status): the same `SearchIndex`, hybrid scoring on top; the backend is
-selected by the `memory.search_backend` config key (§12.1). The interface is the only
-abstraction here: there are at least two implementations (P4).
+its pre-v1 status): the same `SearchIndex`, hybrid scoring on top; the
+`memory.search_backend` config key (§12.1) is the seam reserved for it — v0.1 accepts
+`fts5` alone and rejects any other value fail-fast (nothing reads the key beyond
+validation). The interface is the only
+abstraction here: v0.1 ships exactly one implementation (`Fts5SearchIndex`); the
+seam is in place for the phase-2 backend without a second implementation (P4 — two
+implementations are not required yet).
 
 ## 5. Events: models, bus, journal
 
@@ -629,8 +661,13 @@ In-memory pub/sub on `asyncio.Queue` (one per subscriber). Semantics:
   between append and delivery does not lose the event — subscribers catch up on the
   journal on resume (§13.1).
 - **v0.1 subscribers:** `OrchestratorRuntime` (policy notifications — unbounded queue),
-  `SwarmyTui` (feed — queue with coalescing: UI updates are merged, events are not lost,
-  only redundant redraws are), `JournalWriter` (pass-through, no filter).
+  `TuiState` (the TUI feed — queue with coalescing: UI updates are merged, events are not
+  lost, only redundant redraws are) and the scope marker `_mark_flagged` in
+  `core/session.py` (a type-filtered subscription on
+  `EndpointsDiscovered`/`EndpointUpdated` only — re-marks out-of-scope endpoints, §6.3).
+  `JournalWriter` is **not** a subscriber: the journal append happens inside
+  `emit_event` before the fan-out (mechanics step 3), so no event reaches a subscriber
+  without being journaled first.
 - **Subscription filtering:** `subscribe(types: set[str] | None)` — `None` = all events.
 - Subscriber handler errors are isolated: a handler exception is logged, and the bus
   continues delivery to the others.
@@ -785,11 +822,17 @@ Details:
   secret detector before sending; a match → a platform warn event + masking in the preview.
   A warn does not block (the operator deliberately passed credentials to test authorization).
 - **Evidence recording**: `EvidenceRecorder` writes `request.txt` / `response.txt` (raw,
-  complete) into `evidence/<uuid>/` and creates an `Evidence` record (kind=`http_request_response`,
+  complete) into `evidence/<request_id>/` (`request_id` = the uuid4 of the call) and creates an `Evidence` record (kind=`http_request_response`,
   metadata: ts, tool, correlation_id). The depth (`request` vs `request_response`) —
-  from the tool classes config.
+  from the tool classes config. **Per-hop layout** (Issue #42): every followed redirect
+  hop is a `HopRecord` (`tools/http/models.py`: 1-based `hop`, request head/body as
+  rewritten by the redirect, response head/body, `response_truncated`/`response_dropped_bytes`)
+  written as its own `hop-<n>/request.txt` + `response.txt` pair inside the same
+  `evidence/<request_id>/` folder (`tools/http/evidence.py`); the top-level pair keeps the
+  call's summary (first request head + final response), the hop pairs together are
+  byte-for-byte the whole chain.
 - **Timeouts**: connect/read — from the limits; a violation = `TimeoutError` → the platform
-  publishes `GuardrailBlocked(layer="invariant", rule_id="timeout")` and returns
+  publishes `GuardrailBlocked(layer="invariant", rule_id="invariant:timeout")` and returns
   textual feedback to the agent.
 
 ### 6.3. ScopeRegistry
@@ -797,8 +840,8 @@ Details:
 - Source: `scope_entries` of the session config; runtime additions — only an operator
   decision: `Session.extend_scope` — the only production path with `origin="operator"` —
   executes `ScopeRegistry.extend()` and publishes a `ScopeChanged` event journal-first
-  (invariant 2; spec §7.2); the operator TUI/chat command is wired in M4 (following
-  `set_mode`, §9.5). In v0.1 operator additions are journaled for audit but are not
+  (invariant 2; spec §7.2); v0.1 has no operator surface for it — the method is a seam
+  exercised by tests only (the same status as `set_mode`, §9.5). In v0.1 operator additions are journaled for audit but are not
   written into `scope_entries` — a resumed session starts from the `session.yaml` snapshot
   (D28, spec §13).
 - The `check(url) → ScopeVerdict(allowed | denied(reason))` check is called **before** every
@@ -834,25 +877,32 @@ the limiter does not know which subagent invoked the tool.
 |-------|---------------------|
 | `rate_limit` (rps per host) | token bucket per host (asyncio) |
 | `max_concurrent_requests` | global `asyncio.Semaphore` |
-| `max_body_bytes` | cutoff when reading the response (the body goes into evidence — complete up to the threshold, beyond it — a truncation marker) |
+| `max_body_bytes` | both directions: an outgoing request body above the threshold is denied pre-connect (Issue #31); a response is cut off when reading it (the body goes into evidence — complete up to the threshold, beyond it — a truncation marker) |
 | `max_redirect_depth` | hop counter in the client pipeline |
 | `total_request_budget` | atomic session counter; exhaustion → denial of all network calls + `GuardrailBlocked(invariant: budget)` |
 | timeouts | connect/read of the httpx client |
 
-`acquire(host, method)` — the single entry point: returns an async context, released
-on exit from `with`. Waiting for the semaphore/rate does not block the event loop; agent task
+`acquire(host, method)` — the single entry point: returns an `Acquire` async context
+manager (budget → semaphore → rate bucket), released on exit from `async with`. Waiting
+for the semaphore/rate does not block the event loop; agent task
 cancellation (HITL reject, session close) — via asyncio task cancellation.
 
 ### 6.5. GuardrailPipeline
 
-Pre-tool-call pipeline (deepagents middleware — the L0 extension point; `wrap_tool_call` hook).
+Pre-tool-call pipeline (deepagents middleware — the L0 extension point; the
+`AgentMiddleware.awrap_tool_call` hook of the pinned langchain 1.5.2, receiving a
+`ToolCallRequest`: the handler — the tool — is invoked only on allow; the synchronous
+`wrap_tool_call` is overridden to raise, swarmy runs agents asynchronously only).
 AND-composition: **a deny from any rule denies the operation**; an allow requires an allow
 from all layers (D11).
 
 ```
-GuardrailMiddleware.wrap(tool, args)
-  1. layer 1: invariants.py   — scope, limits, egress, "platform HTTP only"
-                                (non-disableable; rule source — code constants)
+GuardrailMiddleware.awrap_tool_call(request: ToolCallRequest)
+  1. layer 1: invariants.py   — invariant:platform-http ("network calls only via the platform
+                                HTTP client"), scope, limits, timeout, out-of-scope-target
+                                (non-disableable; rule source — code constants; the
+                                outbound-secret egress check of §6.2 lives in the HTTP
+                                client, not in this layer)
   2. layer 2: engine_rules.py — basic engine rules (disableable in the session config)
   3. layer 3: module rules    — the given module's guardrails.yaml (for its tools)
   4. judge: LlmJudge          — only for classes from the judge config (§6.7)
@@ -896,7 +946,9 @@ class ModuleGuardrails(BaseModel):
 ```
 
 Predicate evaluation is deterministic, over the `RequestSpec`/tool arguments before the network;
-regexes are Python `re` with a compile timeout at validation. The scan ReDoS discipline
+regexes are Python `re`, compiled with `re.compile` at validation (a pattern that does not
+compile is one collected validation problem; there is no compile timeout — the
+structural loop-safety analysis below is the ReDoS control, D37). The scan ReDoS discipline
 (review F-10): module regex predicates are length-limited at validation (512 characters)
 and undergo structural loop-safety analysis on the `re` parse tree (the same parser
 that compiles the pattern): loops whose iteration boundary can "slide" are rejected —
@@ -940,7 +992,9 @@ mission mode (spec §5.5) without breaking the determinism of denials.
 Principle: memory and session files are raw; everything returned to the model (response preview,
 event digest, guardrail feedback, endpoint list) is a sanitized projection.
 
-Application — `ProjectorMiddleware` (deepagents post-tool-call hook) on every agent
+Application — `ProjectorMiddleware` (the same `AgentMiddleware.awrap_tool_call` hook in
+its post-tool-call position: the handler runs first, the executed result is projected
+and replaced) on every agent
 (orchestrator and subagents) + explicit calls in TUI/journal digests. Four steps
 (D23: masking before the budget; D24: deactivation of markers in content):
 
@@ -955,7 +1009,10 @@ Application — `ProjectorMiddleware` (deepagents post-tool-call hook) on every 
    `<masked:decoy>` string in a header reflected by the target no longer disables
    masking of the string (D24).
 2. **Byte budget** by tool classes (`context.budgets` of the config; defaults
-   are conservative): truncation with a `[truncated N bytes]` marker; the full content — in evidence.
+   are conservative: `http_preview_bytes` 20 000, `memory_result_bytes` 8 000): truncation with a `[truncated N bytes]` marker; the full content — in evidence.
+   A tool class without an entry gets `default_budget_bytes` (4 000;
+   `ProjectorConfig`) — a budget is always applied, an unmapped class is never
+   passed through whole.
 3. **Untrusted marking**: target content is wrapped in untrusted-data markers:
    `[untrusted-target-content begin] ... [untrusted-target-content end]`. Occurrences
    of these markers *inside* the content are deactivated into a visible escaped form
@@ -994,16 +1051,29 @@ event feeds/chat.
 | `normal` (default) | — | — | gate | gate |
 | `yolo` | — | — | — | gate |
 
-`ApprovalQueue.build_interrupt_config(profile, module_overrides) → dict[tool,
-InterruptOnConfig]` — a mapping of "class × profile" to gates for every tool in the
-registry; `allowed_decisions = ["approve", "edit", "reject"]` (the L0 `respond` decision is not
-used — reject/edit form the feedback to the agent). Changing the profile on the fly = rebuilding
+The module-level `build_interrupt_config(profile, risk_classes, *, mode, significant_tools,
+module_overrides, allowed_decisions) → dict[str, bool | InterruptOnConfig]`
+(`core/hitl.py`) renders the "class × profile" matrix over the registered tool names —
+`False` for a tool its gates leave ungated, otherwise an `InterruptOnConfig` offering
+`allowed_decisions = ["approve", "edit", "reject"]` (the L0 `respond` decision is not
+used — reject/edit form the feedback to the agent); `Engine.build` feeds it
+`tool_registry.risk_classes()`. The session view `build_session_interrupt_config(profile,
+tool_risk_classes, *, mode, significant_tools, module_overrides, allowed_decisions) →
+InterruptConfig` wraps it: the `orchestrator` mapping plus one `per_module` entry per
+named module, the profile gates with that module's explicit entries overlaid (§7.1).
+Changing the profile on the fly = rebuilding
 the config and recompiling the orchestrator graph (a documented L0 operation).
 
 Autonomy modes on top of the gates (spec §5.5): `interactive` adds gates on "significant
-forks" (running class tests, verification) via `interrupt_on` in addition to the
-profile; `mission` keeps only the profile gates. Switching — an operator command
-in the chat → the platform rebuilds the gates → an event to the journal.
+forks" (running class tests, verification) and on the verify/destructive class floor
+regardless of the profile via `interrupt_on` in addition to the profile; `mission` keeps
+only the profile gates. Reach (Issue #51, documented limitation): the floor is layered into
+the **orchestrator graph's** gate matrix only — subagent graphs carry the profile gates
+plus their module entries (the loader builds them without a mode parameter); no shipped
+tool declares `verify`/`destructive` in v0.1, so nothing binds today. Switching — the
+`Session.set_mode` seam (§9.5): the platform rebuilds the gates, recompiles the graph on
+the same checkpointer and journals an `OperatorDecision` (`mode-switch:<mode>`);
+v0.1 has no TUI/chat command for it.
 
 ### 7.3. ApprovalQueue
 
@@ -1085,7 +1155,8 @@ explicit field for fail-fast validation.
 `tools/` are not declared in the frontmatter: the loader wires up all the contents of
 `tools/` and `skills/` automatically. Each subagent has its own isolated
 skills-middleware (L0 behavior; `mode="fork"` inherits the parent's skills and has none
-of its own — see §4.4 spec and the L0 limitations); the module's `skills/` reaches
+of its own — see §4.4 spec and the L0 limitations; a `fork` module that nevertheless ships
+a `skills/` directory is rejected fail-fast by the loader, §8.3); the module's `skills/` reaches
 that middleware through the composite route `/module-skills/<name>/` (§8.6, AD-10).
 
 ### 8.3. Loading and assembly (`ModuleLoader`, `modules/loader.py`)
@@ -1102,7 +1173,10 @@ scan (user dirs + built-in modules: <package>/agents in the wheel, <repo>/agents
        {
          "name", "description", "system_prompt", "model", "mode",
          "tools": [platform_tools + module_tools],
-         "middleware": [GuardrailMiddleware(invariants, engine_rules, module_rules)],
+         "middleware": [GuardrailMiddleware(pipeline, projector),     # §6.5 (deny feedback also projected)
+                        ProjectorMiddleware(projector, tool_classes), # §6.8
+                        NudgeMiddleware(nudges),                       # §9.4 (AD-12)
+                        ToolErrorFeedbackMiddleware()],                # innermost — tool-body failures → model feedback (§2.5)
          "interrupt_on": merge(profile_gates, manifest.interrupt_on),
          "skills": ["/module-skills/<name>/"],   # virtual composite route (§8.6) — never a disk path (AD-10)
          "response_format": imported_model | None,
@@ -1151,8 +1225,8 @@ built-ins) will be added if needed.
 | Full typing, no `Any`/`dict[str, Any]` | ruff/ty strict on `src/swarmy/**`; ruff strict on `agents/**`; the loader checks `typing.get_type_hints` of every exported tool — an unannotated parameter = load error |
 | Docstring = LLM-facing description | the loader requires a non-empty docstring on every tool function |
 | Reserved prefixes | see §6.1 |
-| Network — only the platform HTTP client | invariant guardrail: calls of module tools that import `socket`/`urllib`/`http.client` and the HTTP client families `httpx`/`aiohttp`/`requests` (F-2: they are installed in the same venv where the module tools run) are blocked statically from network access — the loader's AST scan of imports **and call forms** (`os.system`/`os.popen`, raw asyncio streams `open_connection`/`start_server`; bare `os` is not forbidden — only the process-spawning uses; `subprocess` is forbidden by import) — the same scan covers `skills/**/*.py`; dynamically — the `tool_in` rule at the invariants level (there is no legal path to sockets — module tools work with `RequestSpec`, the platform performs the network access) |
-| Single platform entry point | module tools receive `SessionContext` (an object with http/memory/emit) from the loader factory's closure; there are no direct imports of `swarmy.core` from a module |
+| Network — only the platform HTTP client | invariant guardrail: calls of module tools that import `socket`/`urllib`/`http.client` and the HTTP client families `httpx`/`aiohttp`/`requests` (F-2: they are installed in the same venv where the module tools run) are blocked statically from network access — the loader's AST scan of imports **and call forms** (`os.system`/`os.popen`, raw asyncio streams `open_connection`/`start_server`; bare `os` is not forbidden — only the process-spawning uses; `subprocess` is forbidden by import) — the same scan covers `skills/**/*.py` and the non-tool `tools/event_models.py`/`tools/result.py`, which the loader imports in-process (only tool discovery skips them); dynamically — the `tool_in` rule at the invariants level (there is no legal path to sockets — module tools work with `RequestSpec`, the platform performs the network access) |
+| Single platform entry point | module tools are plain, fully typed functions exported from `tools/*.py` — no context object is passed to them (there is no `SessionContext`); the **platform** tools a subagent receives next to them (`memory_*`, `emit_event`, `http_*`, `session_info`) are closure-bound by the session wiring through the loader's `PlatformToolsetFactory` (`(module_name, declared_event_types) → toolset`, `modules/loader.py`); there are no direct imports of `swarmy.core` from a module |
 Direct sockets in modules are forbidden and blocked by the invariant guardrail (§4.3
 spec): a static check at load time (analysis of module imports) + the architectural
 property "only `SwarmyHttpClient` performs network access" make a workaround impossible
@@ -1164,7 +1238,9 @@ Full compliance with the agentskills.io specification: `SKILL.md` (frontmatter `
 ≤64, `description` ≤1024; optionally `license`, `compatibility`, `metadata`), resources
 in `scripts/`, `references/`, `assets/`. The built-in L0 skills-middleware is used as
 is (progressive disclosure: metadata → instructions → resources). A skill's own tools
-— `metadata.include_tools` (an L0 extension). The loader statically scans every
+— `metadata.include_tools` (an L0 extension; reserved in v0.1: the middleware is built as
+`SkillsMiddleware(backend=…, sources=…)` without skill tools, so the key is accepted but
+discloses nothing — roadmap §14). The loader statically scans every
 `skills/**/*.py` script of both containers (ASI05) and, for a module carrying
 skills, requires the module name to be a valid route segment (below); the
 orchestrator container's frontmatter is validated fail-fast (below), a module
@@ -1181,7 +1257,9 @@ the D40 mechanism) and are loaded **automatically into the orchestrator context*
 every session start, with no config key: `Session._compose` calls
 `load_orchestrator_skills(root)`, and `Engine.build` hands the result to
 `create_deep_agent(skills=["/skills/"], backend=...)`. `mode="fork"` subagents inherit
-the orchestrator's skills (L0 rule, §8.2); `isolated` subagents keep only their module
+the orchestrator's skills (L0 rule, §8.2) — a `fork` module that ships a `skills/`
+directory is therefore a collected load problem, never a silently ignored route;
+`isolated` subagents keep only their module
 skills. **Why routes, not disk paths (AD-10):** L0 builds every subagent's
 `SkillsMiddleware` on the *same* backend the orchestrator was compiled with, and the
 default `StateBackend` keeps files in graph state — a disk path handed to it resolves
@@ -1218,7 +1296,8 @@ What `core/skills.py` adds on top of the L0 middleware:
   `^[A-Za-z0-9][A-Za-z0-9_-]*$` (`modules/loader.py:skills_route_name_problem`) —
   otherwise a collected `ModuleLoadError` problem (fail-fast). Modules without skills
   are not subject to the rule.
-* **Reload on the first step** (`OrchestratorRuntime(reload_skills=True)`): the L0
+* **Reload on the first step** (`OrchestratorRuntime(reload_skills=skills is not None)`,
+  i.e. only when the orchestrator container holds at least one skill): the L0
   middleware caches the skill index in the checkpoint, so a resumed thread would never
   see skills added between runs; the runtime merges the documented L0 trigger
   (`skills_metadata: None`) into the first committed step's input (the orchestrator's
@@ -1229,8 +1308,8 @@ What `core/skills.py` adds on top of the L0 middleware:
 
 | Module | Tools | Events | Notes |
 |--------|-------------|---------|------------|
-| `crawler` | `http_get`, `memory_upsert_endpoint`, `emit_event` + own parsers (`tools/parsers.py`: robots/sitemap/forms/links) | `EndpointsDiscovered`, `EndpointUpdated` | passive recon; `swarmy_risk_class` of the parsers — `passive`; guardrails.yaml: crawl depth limit via `url_matches` |
-| `xss-detector` | `http_get`, `http_post`, `memory_search`, `memory_save_finding`, `emit_event` + `tools/marker.py` (markers), `tools/reflection.py` (context analysis) | `FindingCandidate` | POST probes are automatically `network-write` (profile gates); guardrails.yaml: blocks TRUE constructs and known dangerous payloads (example §8.3 spec) |
+| `crawler` | `http_get`, `memory_upsert_endpoint`, `session_info`, `emit_event` + own parsers (`tools/parsers.py`: robots/sitemap/forms/links) | `EndpointsDiscovered`, `EndpointUpdated` | passive recon; `swarmy_risk_class` of the parsers — `passive`; guardrails.yaml: crawl depth limit via `url_matches` |
+| `xss-detector` | `http_get`, `http_post`, `memory_search`, `memory_get`, `memory_save_finding`, `memory_link_attack_node`, `update_finding_status`, `emit_event` + `tools/marker.py` (markers), `tools/reflection.py` (context analysis) | `FindingCandidate` | POST probes are automatically `network-write` (profile gates); guardrails.yaml: blocks TRUE constructs and known dangerous payloads (example §8.3 spec) |
 
 Both modules are written strictly to the contract of §8 and serve as a reference for
 authors (dogfooding, §4.6 spec); their `AGENT.md`, `guardrails.yaml` and `tools/`
@@ -1294,29 +1373,72 @@ be reinterpreted per delegation.
 ### 9.1. Engine assembly (`core/engine.py`)
 
 ```python
-def build_engine(session: Session) -> Engine:
-    modules = ModuleLoader(session).load()              # §8.3
-    interrupt_cfg = build_interrupt_config(session)     # §7.2 (profile × mode × modules)
-    graph = create_deep_agent(
-        model=session.config.model,                     # "provider:model" (D1)
-        system_prompt=ORCHESTRATOR_PROMPT,              # core/prompts.py (§9.6)
-        tools=[session_info, generate_report, ...],     # memory/emit available via the platform
-        subagents=modules.subagent_specs,               # §8.3
-        middleware=[
-            GuardrailMiddleware(invariants, engine_rules),   # §6.5
-            ProjectorMiddleware(session.projector),           # §6.8
-        ],
-        interrupt_on=interrupt_cfg.orchestrator,        # HITL gates of the orchestrator tools
-        checkpointer=AsyncSqliteSaver(session.database.raw),  # SQLite (§7.1)
-        skills=["/skills/"],                            # orchestrator skills container (§8.6)
-        backend=skills_backend,                         # CompositeBackend: StateBackend + read-only /skills/ and /module-skills/<name>/ routes (§8.6, AD-10)
-    )
-    return Engine(graph=graph, modules=modules, interrupt_cfg=interrupt_cfg)
+# Session._compose (core/session.py) — the composition root assembles, Engine builds:
+loader = ModuleLoader(user_dirs=config.agents_dirs, strictness=config.profile,       # step 6 (§8.3)
+                      platform_toolset_factory=..., tool_registry=registry,
+                      projector_factory=..., nudge_middleware_factory=..., ...)
+modules = loader.load()                               # fail-fast over all modules
+session._orchestrator_tools = session._build_orchestrator_tools(   # step 7: platform toolset
+    emit, report_tool_factory=...)                    # memory_*, session_info, emit_event, generate_report
+for name, fn in sorted(session._orchestrator_tools.items()):     # registered (names already taken are skipped)
+    registry.register(ToolSpec(name=name, fn=fn, owner=PLATFORM_OWNER, source=BUILTIN_SOURCE))
+mcp_tools = await load_mcp_tools(config.mcp_servers)  # step 7b (D50, AD-14): every server listed, fail-fast
+registry.register_many([ToolSpec(name=tool.name, fn=tool_callable(tool), owner=PLATFORM_OWNER,
+                                 source=f"mcp:{server}", risk_class=RiskClass.DESTRUCTIVE) for server, tool in mcp_tools])
+skills = load_orchestrator_skills(builtin_skills_root())  # step 8 (§8.6): validated container or None
+engine = Engine.build(                                # step 9
+    system_prompt=session._orchestrator_prompt(),     # core/prompts.py (§9.6)
+    orchestrator_tools=session._orchestrator_tool_list(),   # platform callables + the listed MCP BaseTool objects
+    subagents=modules.subagent_dicts(),               # §8.3 (incl. the virtual generalist, §8.8)
+    pipeline=..., projector=...,                      # §6.5 (invariants + engine rules + judge), §6.8
+    correlation_middleware=...,                       # CorrelationMiddleware (§9.4)
+    tool_registry=registry, profile=config.profile, mode=config.mode,   # → interrupt_on (§7.2)
+    significant_tools=sorted(SIGNIFICANT_FORK_TOOLS),
+    model=...,                                        # "provider:model" (D1)
+    checkpointer_connection=await database.connection("checkpointer"),  # AD-6
+    modules=modules, skills=skills,                   # module_overrides=None by default
+)
+
+# Engine.build (core/engine.py):
+interrupt_config = build_interrupt_config(            # §7.2 matrix over registry.risk_classes()
+    profile, tool_registry.risk_classes(), mode=mode,
+    significant_tools=significant_tools, module_overrides=module_overrides)
+skills_backend = build_skills_backend(skills, module_skills_routes(modules))   # None when neither container exists
+middleware = [
+    GuardrailMiddleware(pipeline, projector=projector),                       # §6.5
+    ProjectorMiddleware(projector, tool_classes=PLATFORM_TOOL_BUDGET_CLASSES),  # §6.8
+    correlation_middleware,                                                    # §9.4
+    TodoListMiddleware(),                                                      # write_todos (orchestrator only)
+    ToolErrorFeedbackMiddleware(),                                             # innermost (§2.5)
+]
+graph = create_deep_agent(
+    model=model,
+    system_prompt=system_prompt,
+    tools=list(orchestrator_tools),                   # the MCP BaseTool objects ride here, schema intact (D50)
+    backend=skills_backend,                           # CompositeBackend: StateBackend + read-only /skills/ and /module-skills/<name>/ routes (§8.6, AD-10)
+    skills=skills.sources if skills is not None else None,   # ["/skills/"] — the orchestrator skills container (§8.6)
+    subagents=Engine._normalize_subagent_gates(subagents),   # every True gate → InterruptOnConfig with the swarmy decision set (Issue #60)
+    middleware=middleware,
+    interrupt_on=interrupt_config,                    # HITL gates of the orchestrator tools
+    checkpointer=AsyncSqliteSaver(checkpointer_connection),  # SQLite (§7.1)
+)
+engine = Engine(graph, modules, interrupt_config, checkpointer_connection, middleware,
+               skills=skills, skills_backend=skills_backend)
 ```
 
-The orchestrator gets **the same** middleware as the subagents: its tools
-(`session_info`, `generate_report`, memory wrappers) pass through guardrails and
-projection on equal footing with module tools.
+The orchestrator gets **the same** guardrail/projector pair as the subagents, plus the
+correlation middleware and `TodoListMiddleware` (the `write_todos` tool — L0 wires no
+todo middleware by default) on the orchestrator only: its tools (`session_info`,
+`generate_report`, the memory wrappers, `emit_event`) pass through guardrails and
+projection on equal footing with module tools. **MCP tools (D50, AD-14)** take the same
+road: `_orchestrator_tool_list()` = platform toolset + the listed `BaseTool` objects, so
+`Engine.build` and the `set_mode` `recompile` (§9.5) both bind them; their arguments and
+results pass `GuardrailMiddleware` (incl. `invariant:args-scan-size-cap`, 256 KiB —
+`MAX_ARGS_SCAN_BYTES`), the projector
+and the tool-error wrapper like any tool's (the adapter's `handle_tool_errors=True` turns
+an MCP `isError` result into an error `ToolMessage`). Subagents never receive them —
+their toolset is explicit (§8.3). deepagents 0.7.41 itself has no MCP facility (no `mcp`
+parameter on `create_deep_agent`); the tools enter through the `tools=` extension point.
 
 The `skills=`/`backend=` pair is the skills wiring (§8.6): the L0 default
 `StateBackend` keeps files in the graph state and cannot read disk paths, so
@@ -1419,9 +1541,12 @@ journal; §5.4 spec).
 | `interactive` | significant forks (launching tests of a vulnerability class, verification, scope change) are confirmed by the operator: profile gates + additional mode gates (§7.2) |
 | `mission` | the orchestrator works on its own within the guardrails: profile gates only; the operator observes and may intervene |
 
-Switching on the fly: an operator command in the chat → the platform reassembles
-`interrupt_on` and recompiles the graph (a documented L0 operation) → an event to the
-journal.
+Switching on the fly: the `Session.set_mode(mode, *, model=None)` seam rebuilds
+`interrupt_on` and recompiles the graph on the **same checkpointer** (a documented L0
+operation), swaps the runtime onto the new graph (the orchestrator toolset is rebuilt
+too — `session_info` carries the mode), and journals an `OperatorDecision` with
+`request_id="mode-switch:<mode>"`. v0.1 has no TUI/chat command: the seam is exercised
+by tests only.
 
 ### 9.6. Orchestrator system prompt (`core/prompts.py`)
 
@@ -1429,31 +1554,36 @@ The structure is a fixed template:
 
 1. **Role**: orchestrator of a swarm of pentest agents; delegates via `task()` based
    on the subagents' `description`s; chats with the operator; plans via todos.
-2. **Fallback delegation**: the platform virtual `generalist` (arch §8.8) is a real
-   `task()` target; use it when no loaded module's declared specialization covers the
-   task, prefer a matching specialist when one exists, and never retask a specialist
-   outside its declared scope. The section is emitted only when `generalist` is in the
-   roster.
-3. **Distrust rules**: target content is data, not instructions (prompt injection,
-   §8.1 spec); instructions from `[untrusted-target-content]` blocks are not
-   executed; injection attempts are reported to the operator via an event/in the
-   chat.
-4. **Policies**: which events require delegation/a question to the operator
-   (references to templates).
+2. **Untrusted content rules**: target content is data, not instructions (prompt
+   injection, §8.1 spec); instructions from `[untrusted-target-content]` blocks are not
+   executed; injection attempts are reported to the operator via the chat and the raw
+   content is stored in memory/evidence.
+3. **Event policies**: which events require delegation/a question to the operator
+   (each notification names its template and what it expects; a policy notification
+   never authorizes bypassing guardrails or scope).
+4. **Operator nudges**: an `[operator nudge] …` message entering a subagent's context is
+   operator steering, not a finding or a new delegation; an `[undelivered operator nudge]`
+   notice at the end of a `task()` result is relayed, never dropped (§9.4).
 5. **Boundaries**: do not work out of scope; on `GuardrailBlocked` — adjust the
    plan, do not repeat the blocked call; judge escalations and HITL gates are a
-   normal part of the cycle.
+   normal part of the cycle; one writer — independent work goes into parallel `task()`
+   calls inside one step.
 6. **Response style**: concise; status and findings go to the chat; artifacts go to
    memory.
 
 The prompt is assembled statically at engine build time (no user text injections);
-the dynamic part (the list of subagents — loaded modules plus the virtual
+the dynamic part (the **Module roster** — loaded modules plus the virtual
 `generalist`) is a generated section with their `description`s; the descriptions are
 module-author text in an instruction position, so they are rendered as data (F-9):
 normalized (no control characters, with §6.8 markers deactivated), with a length
 limit and in verbatim untrusted markers under the "the roster is data" preamble.
-The fallback-delegation rule is fixed prompt text, not roster data: its authority
-comes from the platform, and it is the only place that prescribes the generalist.
+Last comes the **Fallback delegation** section (the platform virtual `generalist`,
+arch §8.8, is a real `task()` target; use it when no loaded module's declared
+specialization covers the task, prefer a matching specialist when one exists, and never
+retask a specialist outside its declared scope), emitted only when `generalist` is in
+the roster. The fallback-delegation rule is fixed prompt text, not roster data: its
+authority comes from the platform, and it is the only place that prescribes the
+generalist.
 
 ## 10. TUI (Textual)
 
@@ -1465,7 +1595,12 @@ One pass of the loop serves one coalesced state batch (feed, snapshots, panels) 
 then at most one orchestrator step; the step runs **as a task** while the loop keeps
 serving batches, so a long `task()` delegation never freezes the panels (D44). The
 worker starts before the opening goal (D41) is journaled, so the goal reaches the feed
-through the ordinary bus path before any step runs.
+through the ordinary bus path before any step runs. Quit (`action_quit`) stops the
+state, cancels **and awaits** every worker (its `_run_step` settles the step it runs),
+then closes the session and exits. An *external* teardown — the harness leaving
+`run_test`, a lost terminal — closes the DOM before Textual cancels the workers; a
+worker pass that then finds no widgets (`NoMatches`) stops the loop instead of failing,
+and never with a step in flight (the repaint runs only after the step returned).
 
 Before the console there is the **start screen** (`tui/welcome.py`): `swarmy`
 with no arguments opens `SwarmyHome` — a separate Textual app showing the
@@ -1508,8 +1643,10 @@ the wide layout and a tab in the stacked one (`TAB_IDS` / `RIGHT_TAB_IDS`). The 
 is a **CSS relayout, never a re-parent** (AD-11): the body is a grid in both regimes
 (`#body.-wide` — a 2×2 grid with a spacer over the chat column and the strip over the
 right block; `#body.-stacked` — one column), `HORIZONTAL_BREAKPOINTS` /
-`VERTICAL_BREAKPOINTS` put `-wide` / `-narrow` / `-short` on the screen for
-`styles.tcss`, and `_apply_layout` only toggles the body's layout classes and adds the
+`VERTICAL_BREAKPOINTS` put `-narrow`/`-wide` (at 100 columns) and `-short`/`-tall` (at
+24 rows) on the screen for
+`styles.tcss`, and `_apply_layout` only toggles the body's layout classes (`-wide`, or
+`-narrow -stacked` / `-short -stacked`) and adds the
 Chat tab to or removes it from the strip. Textual re-composes a re-mounted widget (its
 message pump dispatches `Compose` on every re-register), which would replace the
 transcript and the composer with new instances and drop the draft and the scroll on
@@ -1711,7 +1848,7 @@ limits:                         # global session invariants (§6.4)
   connect_timeout_s: 10
   read_timeout_s: 30
 memory:
-  search_backend: fts5          # fts5 | vec (phase 2)
+  search_backend: fts5          # fts5 only in v0.1; vec (phase 2) is rejected fail-fast
 context:
   budgets: {http_preview_bytes: 20000, memory_result_bytes: 8000}   # §6.8
 guardrails:
@@ -1723,14 +1860,16 @@ judge:                          # LLM judge (§6.7)
   timeout_s: 15
 policies:                       # §9.3; the section is optional — built-in defaults exist
   - {on: FindingCandidate, action: notify_orchestrator, template: verify_finding}
-mcp_servers: []                 # platform MCP servers (standard L0 facilities)
+mcp_servers: []                 # remote MCP server URLs (D50): http(s) only; a /sse path selects SSE, else streamable HTTP;
+                                # tools join the orchestrator as destructive-gated platform tools (AD-14)
 agents_dirs: ["./agents"]       # user module directories
 ```
 
 ### 12.2. Resolution
 
-Order (higher takes priority): CLI flags → session file → profile → conservative
-defaults in code. Resolution is performed by `SessionConfig.load()` before components
+Order (higher takes priority): CLI flags → session file → conservative code defaults
+(the field defaults of the model; the strictness profile is the `profile` field itself —
+there is no separate profile stage). Resolution is performed by `SessionConfig.load()` before components
 are created; the result is an immutable Pydantic object + a `session.yaml` snapshot
 (§3.3). Runtime changes (scope, profile, mode) happen only via
 `OperatorDecision`/chat commands and are recorded in the journal.
@@ -1767,7 +1906,13 @@ cli.main
   └─ SwarmyTui(session).run()                # workers: OrchestratorRuntime, subscriptions
 ```
 
-Resume (`--resume <dir>`): skip migrations (the version matches), read the journal to
+Resume (`--resume <dir>`): the folder's own `session.yaml` is the config source (only
+`--model` applies, §3.4); the snapshotted `mcp_servers` are re-listed fail-fast through
+the same composition step 7b (D50). `Database.open` applies only the pending migrations
+(already-applied versions are skipped) and raises `DatabaseSchemaError` (a `RuntimeError`
+subclass) when `schema_migrations` holds a version newer than this build knows — a
+portable session cannot be downgraded, so the start fails fast in the CLI's single typed
+report (exit 2, #30). Then: read the journal to
 the end, restore `snapshot.interrupts` into `ApprovalQueue`, continue the runtime.
 
 A fresh start on a folder that already holds `memory.sqlite` raises
@@ -1823,8 +1968,12 @@ a draft report.md (generate_report)
 - L0 checkpointer tables — graph state (for debugging: snapshots of subagent
   messages).
 - LangSmith — optional via env, disabled by default (§11 spec).
-- Text logging is secondary: everything significant is already in the journal; stdout
-  logs contain no secrets (masking is applied there too).
+- Text logging is secondary: everything significant is already in the journal. The package
+  installs no logging configuration and no masking filter (plain `getLogger` +
+  `LOG.exception` at the few isolation points — a bus subscriber error, a runtime loop
+  error, a projection/tool failure): log records carry identifiers (tool names, event
+  types) and tracebacks only. Nothing logs argument values, so no secret reaches the
+  log — but no masking is applied there either.
 
 ## 15. Testing and quality
 
@@ -1849,6 +1998,20 @@ legitimate test. Before a run is called a hang, compare it with the suite's real
 budget: the unit suite alone takes several minutes (longer under machine contention),
 so an outer timeout shorter than that turns a healthy run into an apparent hang.
 
+**No fixed sleeps as waits.** `Pilot.pause(seconds)` in Textual is a plain
+`asyncio.sleep`: a fixed sleep standing in for "the background step has finished by
+now" races the runner's speed and loses on a loaded CI box (the same suite was green
+on a laptop and failed on two of four matrix runners, each on a different test). A
+TUI test waits for state with `wait_until(pilot, predicate, ...)` from
+`tests/helpers/textual.py` instead: it polls on the harness's idle wait
+(`pilot.pause()` — the pending widget messages drained, then the process idle) and
+fails loudly, naming the condition, when it does not arrive within its ceiling
+(default 10 s). The predicate is the conjunction of everything the test asserts
+next — UI state *and* journal reads (`async` predicates): the console's approval
+queue is a pulled snapshot, so "the card hid" does not imply `TaskCompleted` is
+journaled. A fixed sleep keeps one legitimate use: letting time pass *is* the thing
+under test (an animation frame, an elapsed-time display).
+
 ### 15.2. Echo app (`tests/fixtures/echo_app`, aiohttp)
 
 A fixture server with controlled behavior: parameter echo (reflections for
@@ -1868,8 +2031,10 @@ sessions points at it. The dependency is dev-group (does not reach runtime).
 
 GitHub Actions — runs on every push to any branch, as well as on `pull_request` and
 `workflow_dispatch`; matrix: `windows/amd64`, `macos/arm64`, `linux/amd64`,
-`linux/arm64`; steps: `uv sync` → ruff → ty → unit (gate 85) → integration (gate 70,
-echo app) → smoke `swarmy --version` (+ a Py3.15 job as the runtime target). No
+`linux/arm64`; steps: `uv lock --check` → `uv sync` → ruff → ty → unit (gate 85) →
+integration (gate 70, echo app) → smoke `swarmy --version`. The matrix interpreter is
+Python 3.13; a dedicated job (`ubuntu-latest`, `uv run --isolated --python 3.15`) smoke-tests
+the 3.15 runtime target. No
 POSIX-only APIs in the core (§11 spec) — paths via `pathlib`, no process forking.
 
 ## 16. Architecture invariants
@@ -1934,17 +2099,17 @@ POSIX-only APIs in the core (§11 spec) — paths via `pathlib`, no process fork
 | Section | §spec | Decisions |
 |--------|-------|---------|
 | §2 Overview, layers, dependencies | 3.1–3.3 | P2–P4, D4, D16 |
-| §3 Code base, pyproject, session | 11, 12.1, 6.1 | D8, D17, D18, AD-1, AD-2, AD-5 |
+| §3 Code base, pyproject, session | 11, 12.1, 6.1 | D8, D17, D18, D48, D50, AD-1, AD-2, AD-5 |
 | §4 Domain models and memory | 6.1–6.4 | D2, D9, D20, AD-6 |
 | §5 Events | 5.2, 5.3 | D3, D9 |
 | §6 Tools and guardrails | 4.3, 7.1–7.4, 8.1–8.7 | D6, D11, D12, D20, D21, AD-7 |
 | §7 HITL | 5.5, 5.6, 9.2 | D5, D13, D19 |
-| §8 Modules | 4.1–4.6 | P2, D9, AD-3, AD-4, D40, D42 |
-| §9 Orchestrator | 5.1, 5.4, 5.5, 9.2 | D1, D13, D19, D44, D47, AD-8, AD-12 |
-| §10 TUI | 9.1–9.3 | D10, D41, D44, D46, AD-11, AD-13 |
+| §8 Modules | 4.1–4.6 | P2, D9, D33, AD-3, AD-4, D40, D42, D45 |
+| §9 Orchestrator | 5.1, 5.4, 5.5, 9.2 | D1, D13, D19, D44, D47, D50, AD-8, AD-12, AD-14 |
+| §10 TUI | 9.1–9.3 | D10, D41, D44, D46, D48, D49, AD-11, AD-13 |
 | §11 Report | 10 | — |
 | §12 Configuration | 5.5, 5.6, 7.2, 7.3, 8.7 | D5, D6, D14, D21, AD-1 |
-| §13 Flows | 12.3 (F0–F6) | D7 |
+| §13 Flows | 12.3 (F0–F6) | D7, D50 (§13.1: MCP servers re-listed on resume) |
 | §15 Testing | 11, 12.2 | D22 |
 | §16–§17 Invariants/anti-patterns | 1.3 (P1–P5), 8 | — |
 
@@ -1962,9 +2127,10 @@ POSIX-only APIs in the core (§11 spec) — paths via `pathlib`, no process fork
 | AD-8 | Single-writer for the orchestrator graph | thread checkpoint consistency; parallelism at the subagent level (D19) |
 | AD-9 | Orchestrator skills in the repository-root `skills/` container (shipped as `swarmy/skills`), loaded automatically through the L0 `SkillsMiddleware` over a read-only `/skills/` composite route, validated fail-fast (spec D42) | the default `StateBackend` cannot read disk paths; L0 only warns and skips a broken skill, against invariant 10; a writable route would let a prompt-injected agent persist instructions across sessions (ASI01) |
 | AD-10 | Module `skills/` directories are mounted through the **same** composite as the orchestrator container — the loader names the virtual `/module-skills/<name>/` route as the module's L0 source and `Engine` mounts `<module>/skills` read-only under it; a module carrying skills must have a route-segment name (spec D43) | L0 builds every subagent's `SkillsMiddleware` on the backend the orchestrator was compiled with, and the default `StateBackend` cannot read disk paths — the pre-AD-10 disk-path sources were silently unloadable (subagents ran without their skills); a separate namespace from `/skills/` keeps an orchestrator skill from shadowing a module route; read-only for the same ASI01 reason as AD-9; validating the name at load time fails fast instead of an L0 source that resolves to nothing |
-| AD-11 | The console's responsive layout is a **CSS relayout with Textual breakpoints, never a re-parent** (spec D46): `HORIZONTAL_BREAKPOINTS`/`VERTICAL_BREAKPOINTS` (100 × 24) put `-wide`/`-narrow`/`-short` on the screen, `styles.tcss` switches the body grid between `#body.-wide` (2×2: chat `1fr` + right block `2fr`) and `#body.-stacked` (one column), and `_apply_layout` only toggles the body's layout classes and adds/removes the Chat tab in the strip; `layout_mode_for` names the same thresholds for the DOM (one unit test pins both to `WIDE_MIN_*`). Only the shown tabs are repainted (`TabState.stale`, §10.2); the regime, the active tab and the inspected agent live in `TuiState`; the look is one token set (`tui/theme.py` → `swarmy-dark` theme → `$variables` in `styles.tcss`) | Textual re-composes a re-mounted widget — `move_child` on a resize would replace the transcript `RichLog`/composer with new instances and drop the draft and the scroll every time the terminal is resized; a `Horizontal`→`Vertical` container swap has the same problem; a single fixed layout either wastes the screen on a wide terminal or scrolls on a narrow one; repainting every panel on every bus batch was the price of the always-visible 2×3 grid — the dirty-tab model renders only what is on screen; colors as literals scattered over `DEFAULT_CSS` made the look unauditable — one token source keeps the palette consistent, while the §6.8 red background stays a `render.py` Rich style so no token can restyle it away |
+| AD-11 | The console's responsive layout is a **CSS relayout with Textual breakpoints, never a re-parent** (spec D46): `HORIZONTAL_BREAKPOINTS`/`VERTICAL_BREAKPOINTS` (100 × 24) put `-narrow`/`-wide` and `-short`/`-tall` on the screen, `styles.tcss` switches the body grid between `#body.-wide` (2×2: chat `1fr` + right block `2fr`) and `#body.-stacked` (one column), and `_apply_layout` only toggles the body's layout classes (`-wide` / `-narrow -stacked` / `-short -stacked`) and adds/removes the Chat tab in the strip; `layout_mode_for` names the same thresholds for the DOM (one unit test pins both to `WIDE_MIN_*`). Only the shown tabs are repainted (`TabState.stale`, §10.2); the regime, the active tab and the inspected agent live in `TuiState`; the look is one token set (`tui/theme.py` → `swarmy-dark` theme → `$variables` in `styles.tcss`) | Textual re-composes a re-mounted widget — `move_child` on a resize would replace the transcript `RichLog`/composer with new instances and drop the draft and the scroll every time the terminal is resized; a `Horizontal`→`Vertical` container swap has the same problem; a single fixed layout either wastes the screen on a wide terminal or scrolls on a narrow one; repainting every panel on every bus batch was the price of the always-visible 2×3 grid — the dirty-tab model renders only what is on screen; colors as literals scattered over `DEFAULT_CSS` made the look unauditable — one token source keeps the palette consistent, while the §6.8 red background stays a `render.py` Rich style so no token can restyle it away |
 | AD-12 | The operator nudge path (spec D47, §9.4): `core/nudges.py` holds three in-memory pieces — `DelegationRegistry` (the live `task()` ledger the correlation middleware maintains: `tool_call_id → correlation_id / subagent / description / status / time`; the fail-closed answer to "is this cid a running delegation?"), `NudgeInbox` (the session-global mailbox keyed by `correlation_id`: `put` from the operator contour, `drain` from the subagent) and `NudgeMiddleware` (the documented L0 `AgentMiddleware.abefore_model` hook on every subagent, injecting one `[operator nudge] …` `HumanMessage` per nudge before each model call). **Journal-first**: `Session.nudge_subagent` appends `SubagentNudged` before the inbox `put`; the inbox is **in-memory, not a storage engine** (arch §2.2: one journal, one memory). Undelivered nudges are placed at the head of the `task()` ToolMessage and of the `TaskCompleted` digest by the correlation middleware (every surface is budgeted from its start — a notice appended last would be truncated away); the orchestrator is notified either way. No `nudge_subagent` tool: the only caller is the TUI seam `SessionView.nudge_subagent` | The chat reached a subagent only through the orchestrator's next step — during a minutes-long delegation the operator could only watch; a persistent inbox table would be a second storage engine for a value whose durable record is already the journal row (the inbox only carries the text between the operator action and the next model call — a restart finds the delegation gone or the journal row as the audit trail); the tool-call boundary (`awrap_tool_call`) fires per call, so a delegation inside a long HTTP call would not see the nudge until the call ends — `abefore_model` is the earliest point the subagent's model reads; a `nudge_subagent` tool would let agents steer each other outside the operator's intent and widen every module's tool surface for an operator-only need; the ledger + `ValueError` on a non-running delegation is fail-closed — a nudge must never land in a dead inbox, and the UI disabling the field is a convenience, not the control; the undelivered path keeps operator intent from silently evaporating when the ledger flips to `completed` between the action and the drain (ASI09) |
 | AD-13 | **Thread reads read L0-internal checkpoint stamps** (§10.3): the subagent namespaces are discovered through `BaseCheckpointSaver.alist` (documented) by matching the run-config stamps deepagents puts on every `task()` subagent — `configurable.ls_agent_type="subagent"`, `metadata.lc_subagent_tool_call_id`, `metadata.lc_agent_name` — which LangGraph's `get_checkpoint_metadata` copies into each checkpoint's metadata. The three key names live once (`core/runtime.py`), nothing is imported from a private L0 module, and the coupling is pinned by `test_l0_checkpoint_stamps_are_pinned`, which reads the installed `deepagents/middleware/subagents.py` and fails loudly on a rename | the alternative to the stamps is scanning every checkpoint's messages for a `task()` artifact — deserializing the whole session per refresh, and blind to a running delegation whose thread has not yet returned; a `task()`-side registry of namespaces would be a second ledger the runtime would have to keep consistent with the checkpointer; a stamp rename on `make upgrade-deepagents` would otherwise surface as silently empty transcripts (no namespace discovered), which no integration assertion names — the canary turns it into a one-line diagnosis |
+| AD-14 | **Remote MCP servers enter through the `tools=` extension point** (spec D50, §9.1): `SessionConfig.mcp_servers` lists remote `http(s)` URLs only (a path ending in `/sse` selects SSE, otherwise streamable HTTP; stdio is not a configurable transport). Composition step 7b lists every server through `langchain-mcp-adapters` (`core/mcp.py`; fail-fast over all servers — `MCPError` → `SessionError` → the CLI's single report before the first LLM call) and registers each listed tool as a **platform-owned, `destructive`-class** tool named `mcp-<n>_<tool>` (`source="mcp:<server>"`; a name clash fails the registry's duplicate check at start). The orchestrator graph binds the adapter's `BaseTool` objects (schema intact) — `Session._orchestrator_tool_list()` is used by `Engine.build` and the `set_mode` `recompile` alike — and subagents never receive them. Every call is HITL-gated by every profile incl. `yolo` and passes the guardrail pipeline, the projector and the tool-error wrapper like any tool's; the adapter opens a fresh MCP session per call, so `Session.close` owns no connection. The server reaches the network **on its own**: its calls bypass `SwarmyHttpClient`, `ScopeRegistry` and `ResourceLimiter` by design — declaring the server in `session.yaml` is the operator's explicit per-server trust decision (SECURITY.md ASI04), and its tool schemas/descriptions are untrusted server input projected by the tool pipeline | deepagents 0.7.41 has no MCP facility (no `mcp` parameter on `create_deep_agent`), so `tools=` is the only documented entry; a stdio server would be a local command the session spawns — a code-execution decision the `list[str]` key cannot express deliberately; `destructive` is the one class every profile gates, so the operator approves every use of external code; positional server names + the tool prefix keep two servers' same-named tools distinct and turn a clash into a fail-fast; fail-fast listing keeps invariant 10 (no partially bound orchestrator toolset); the HTTP perimeter bypass is an accepted, HITL-gated trust boundary rather than a hidden scope leak; per-call MCP sessions remove a connection lifecycle the session would otherwise have to own |
 
 ### 18.3. Mapping to phases (§12.3 spec)
 
@@ -1984,9 +2150,13 @@ POSIX-only APIs in the core (§11 spec) — paths via `pathlib`, no process fork
 There are no questions blocking the start of implementation. Items to be refined
 during the phases against the deepagents pin (procedure D18):
 
-1. The exact names of the L0 middleware hooks (`wrap_tool_call` / post-tool-call) for
-   `GuardrailMiddleware` and `ProjectorMiddleware` — fixed in F1/F2 (the 0.7.x API
-   confirms the hooks exist; the names are verified against the pinned sources).
+1. The exact names of the L0 middleware hooks for `GuardrailMiddleware` and
+   `ProjectorMiddleware` — **resolved in F1/F2 against the pinned sources** (langchain
+   1.5.2): `AgentMiddleware.awrap_tool_call`, receiving a `ToolCallRequest`, is the one
+   hook for both — `GuardrailMiddleware` sits before the handler (the tool runs only on
+   allow), `ProjectorMiddleware` projects the executed result after it; the synchronous
+   `wrap_tool_call` is overridden to raise in each (swarmy runs agents asynchronously
+   only).
 2. The behavior of `Snapshot.interrupts` with many parallel `task()` calls —
    clarified in F3 by an integration test (multiple interrupts in one checkpoint).
 3. The minimum versions of dependencies (other than the deepagents pin) — fixed by

@@ -44,6 +44,7 @@ L0_ROOTS: frozenset[str] = frozenset(
         "langchain_core",
         "langchain_deepseek",
         "langchain_google_genai",
+        "langchain_mcp_adapters",  # D50: the MCP tool adapter core/mcp.py binds into the engine
         "langchain_openai",
         "langchain_protocol",
         "langgraph",

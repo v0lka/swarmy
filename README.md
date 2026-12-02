@@ -27,7 +27,9 @@ responsibility for authorized testing lies with the operator.
 ## Status
 
 v0.1 implementation, complete against `docs/development/roadmap.md` (all 257
-task acceptance criteria across milestones M1–M5 are checked).
+acceptance boxes of milestones M1–M5 and the §15 release checklist are checked:
+228 task ACs, 22 milestone-DoD items, 7 release items; the post-v0.1 milestone
+M6 is recorded with its verification state).
 The design documents are canonical:
 
 | Document                                                               | Role                                            |
@@ -36,12 +38,18 @@ The design documents are canonical:
 | [`docs/development/architecture.md`](docs/development/architecture.md) | HOW — packages, pipelines, invariants           |
 | [`docs/development/roadmap.md`](docs/development/roadmap.md)           | WORK PLAN — milestones → phases → atomic tasks  |
 
+The operator-facing guide is [`docs/userguide.md`](docs/userguide.md) (Russian
+translation: [`docs/userguide-ru.md`](docs/userguide-ru.md)); the module-author
+contract in practice: [`agents/README.md`](agents/README.md) and
+[`skills/README.md`](skills/README.md); the demo launchers:
+[`scripts/run/README.md`](scripts/run/README.md).
+
 ## Install from sources
 
 Requirements: Python `>=3.11,<4.0` (runtime target 3.15), [uv](https://docs.astral.sh/uv/).
 
 ```sh
-git clone <this repository> swarmy2 && cd swarmy2
+git clone <this repository> swarmy && cd swarmy
 uv sync            # creates .venv, installs swarmy (editable) + dev tools
 uv run swarmy --version
 uv run pytest tests/unit       # fast suite
@@ -100,6 +108,10 @@ XSS candidate → operator-approved verification → attack tree.
      - {on: [AttackTreeUpdated, TaskRequested, TaskCompleted], action: notify_tui, template: generic}
    ```
 
+   Remote MCP servers are optional (D50): `mcp_servers: ["https://mcp.example/mcp"]`
+   lists http(s) servers whose tools join the orchestrator as `destructive`-class
+   tools gated by every profile (an unreachable server fails the start).
+
 2. **Start the console** (the built-in modules load automatically; add your
    own folders with `--agents-dir`):
 
@@ -107,7 +119,9 @@ XSS candidate → operator-approved verification → attack tree.
    swarmy demo.yaml --session-dir demo-session
    ```
 
-3. **Tell the orchestrator what you want** in the chat panel:
+3. **Tell the orchestrator what you want** in the chat panel — or pass the goal
+   up front with `--goal-file goal.md` (without the flag, a `goal.md` next to
+   the session config is picked up by convention and auto-starts the session):
 
    ```text
    check the target for reflected XSS
@@ -119,13 +133,15 @@ XSS candidate → operator-approved verification → attack tree.
    in the example) nudges the orchestrator; `xss-detector` probes
    parameters with inert markers, classifies reflections and verifies with
    safe (non-executing) payloads. The detector's POST probes are gated by
-   the module's `http_post` manifest gate — approve them in the Approvals
-   panel. Later, the built-in `tree_proposal` policy fires on
+   the module's `http_post` manifest gate — approve them on the pinned HITL
+   card in the chat column (the Approvals tab is the read-only queue
+   overview). Later, the built-in `tree_proposal` policy fires on
    `FindingVerified`.
 
-4. **Watch and steer**: Swarm Activity shows the live event feed and the
-   `task()` tree; Findings & Endpoints shows the endpoint map and finding
-   cards with evidence links; Attack Trees grows
+4. **Watch and steer**: the Activity tab (panel title "Swarm Activity") shows
+   the live event feed and the `task()` tree; the Findings tab shows the
+   finding cards with evidence links and the Endpoints tab the endpoint map;
+   Attack Trees grows
    `precondition --enables--> finding --leads_to--> goal`.
 
 5. **Generate the report**: ask the orchestrator to run `generate_report` —

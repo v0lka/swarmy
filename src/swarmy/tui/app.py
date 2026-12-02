@@ -540,14 +540,19 @@ class SwarmyTui(App[None]):
         auto-start. The step task stays the single writer (AD-8): no second
         step starts before the previous one completed.
 
-        Every await in the loop is guarded (Issue #28): one failed pass — a
-        provider hiccup on ``run_step``, a journal decode or render error —
-        is reported as a system line in the chat feed and the loop continues;
-        the worker used to be a bare ``while True`` whose first exception
-        exited the whole console. Idle poll ticks (no batch, no dirty types,
+        Idle poll ticks (no batch, no dirty types,
         no injections) skip the panel re-render entirely (Issue #33: the
         console used to re-render all six panels ~10x/s even when nothing
         happened).
+
+        An **external** teardown (the test harness leaving ``run_test``, a lost
+        terminal) closes the console's DOM *before* Textual cancels its
+        workers; a pass that resumes from an await in that window finds no
+        widgets to paint (:class:`NoMatches`). ``action_quit`` never gets here
+        — it settles the workers before ``exit`` — and the worker has nothing
+        left to serve once the widgets are gone, so it stops instead of
+        failing: a ``NoMatches`` can only come from the synchronous repaint
+        after the step returned, never with a step in flight.
         """
         while True:
             try:
@@ -563,9 +568,14 @@ class SwarmyTui(App[None]):
                 self._refresh_status_bar()  # completion reaches the bar without waiting for the tick
             except asyncio.CancelledError:
                 raise
+            except NoMatches:  # the console was torn down underneath the worker
+                return
             except Exception as exc:  # one failed pass must not kill the TUI
                 self._report_error(exc)
-                self.refresh_panels()  # the new system> line must reach the chat
+                try:
+                    self.refresh_panels()  # the new system> line must reach the chat
+                except NoMatches:
+                    return
                 await asyncio.sleep(0.5)  # back off before the retry pass
 
     async def _serve_batch(self, batch: list[EventEnvelope], dirty: set[str]) -> None:

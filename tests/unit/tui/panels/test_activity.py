@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from rich.console import Console
 from rich.text import Text
+from tests.helpers.textual import wait_until
 from textual.app import App, ComposeResult
 from textual.widgets import Button, DataTable, RichLog, Static
 
@@ -584,7 +585,7 @@ async def test_hidden_tab_is_not_repainted_and_renders_once_on_activation(
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             panel = app.query_one("#panel-activity", ActivityPanel)
             calls = spy(monkeypatch, panel, "refresh_state")
             # the operator looks at Findings: Activity is hidden
@@ -592,9 +593,24 @@ async def test_hidden_tab_is_not_repainted_and_renders_once_on_activation(
             await pilot.pause()
             assert "panel-activity" not in app.state.shown_tabs()
             before = len(calls)
+            served = app.state.event_count
             for index in range(3):
                 await publish_event(app, f"hidden {index}")
-            await pilot.pause(0.5)
+
+            def the_hidden_batch_was_served_without_a_repaint() -> bool:
+                # the worker folds the batch (event_count) and skips the hidden tab
+                # (its stale flag) in one pass; the spy must not have moved
+                return (
+                    app.state.event_count >= served + 3
+                    and app.state.tabs["panel-activity"].stale is True
+                    and len(calls) == before
+                )
+
+            await wait_until(
+                pilot,
+                the_hidden_batch_was_served_without_a_repaint,
+                what="the hidden batch was served without a repaint",
+            )
             assert len(calls) == before  # hidden: no repaint, however many batches
             assert app.state.tabs["panel-activity"].stale is True
             # activation: exactly one render, the backlog included, the flag cleared
@@ -605,7 +621,15 @@ async def test_hidden_tab_is_not_repainted_and_renders_once_on_activation(
             assert "hidden 2" in richlog_text(panel.query_one("#activity-log", RichLog))
             # a batch while shown keeps painting as before
             await publish_event(app, "shown 3")
-            await pilot.pause(0.5)
+
+            def the_shown_batch_repainted_the_feed() -> bool:
+                return len(calls) > before + 1 and "shown 3" in richlog_text(
+                    panel.query_one("#activity-log", RichLog)
+                )
+
+            await wait_until(
+                pilot, the_shown_batch_repainted_the_feed, what="the shown batch repainted the feed"
+            )
             assert len(calls) > before + 1
             assert "shown 3" in richlog_text(panel.query_one("#activity-log", RichLog))
     finally:
@@ -622,24 +646,52 @@ async def test_relayout_renders_a_newly_shown_stale_tab_once(
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             activity = app.query_one("#panel-activity", ActivityPanel)
             chat = app.query_one("#panel-chat", ChatPanel)
             activity_calls = spy(monkeypatch, activity, "refresh_state")
             chat_calls = spy(monkeypatch, chat, "refresh_state")
             # stacked with Chat active: Activity hidden, its data changes go stale
             await pilot.resize_terminal(99, 40)
-            await pilot.pause(0.3)
+
+            def the_stacked_layout_applied() -> bool:
+                return app.state.layout_mode == "narrow"
+
+            await wait_until(pilot, the_stacked_layout_applied, what="the stacked layout applied")
             app.select_tab(CHAT_TAB)  # stacked: Chat hides the right block (Activity)
             await pilot.pause()
             assert app.state.shown_tabs() == {CHAT_TAB}
+            chat_before, served = len(chat_calls), app.state.event_count
             await publish_event(app, "while-hidden")
-            await pilot.pause(0.5)
+
+            def the_hidden_batch_was_served() -> bool:
+                # the worker folds the batch (event_count), then repaints the shown
+                # Chat column in the pass that marks the hidden Activity stale
+                return (
+                    app.state.event_count >= served + 1
+                    and len(chat_calls) > chat_before
+                    and app.state.tabs["panel-activity"].stale is True
+                )
+
+            await wait_until(pilot, the_hidden_batch_was_served, what="the hidden batch was served")
             assert app.state.tabs["panel-activity"].stale is True
             before_activity, before_chat = len(activity_calls), len(chat_calls)
             # wide again: both columns shown, only the stale Activity catches up
             await pilot.resize_terminal(140, 40)
-            await pilot.pause(0.3)
+
+            def the_relayout_rendered_the_stale_activity_once() -> bool:
+                return (
+                    app.state.layout_mode == "wide"
+                    and len(activity_calls) == before_activity + 1
+                    and app.state.tabs["panel-activity"].stale is False
+                    and "while-hidden" in richlog_text(activity.query_one("#activity-log", RichLog))
+                )
+
+            await wait_until(
+                pilot,
+                the_relayout_rendered_the_stale_activity_once,
+                what="the relayout rendered the stale Activity once",
+            )
             assert len(activity_calls) == before_activity + 1
             assert len(chat_calls) == before_chat
             assert app.state.tabs["panel-activity"].stale is False

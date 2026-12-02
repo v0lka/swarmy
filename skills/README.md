@@ -6,7 +6,9 @@ orchestrator context at session start — no config key, no manifest entry.
 Subagent modules keep their own skills next to `AGENT.md`
 (`agents/<module>/skills/`); this container is for skills the orchestrator
 itself uses (planning and delegation conventions, reporting rules, engagement
-methodology, operator-specific workflows).
+methodology, operator-specific workflows). The v0.1 repository ships the
+container with this `README.md` only — an empty container is valid (spec D42);
+`engagement-reporting` below is an illustrative name.
 
 ## Layout (agentskills.io)
 
@@ -31,7 +33,7 @@ description: >                    # <=1024 chars: what the skill does and when t
 license: MIT                      # optional
 compatibility: swarmy >=0.1       # optional, <=500 chars
 metadata:                         # optional
-  include_tools: ""               # L0 extension: tools disclosed together with the skill
+  include_tools: ""               # L0 extension; reserved in v0.1 (no skill tools are passed to the middleware)
 ---
 ```
 
@@ -48,7 +50,7 @@ metadata:                         # optional
   forbidden-import / raw-egress static scan as module skills.
 * Inside the graph the skills are served by the L0 `SkillsMiddleware`
   (progressive disclosure: the orchestrator first sees only `name` and
-  `description`, then reads a `SKILL.md` on demand through the `skill` tool).
+  `description`, then reads a `SKILL.md` on demand through `read_file`).
   The container is mounted **read-only** under the virtual `/skills/` path —
   the agent cannot modify it.
 * `mode: fork` subagents inherit these skills (L0 rule); `isolated`

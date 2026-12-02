@@ -158,6 +158,8 @@ transferable result; the exact success rates are not.
 
 ## 4. Platform change plan
 
+**Status: NOT IMPLEMENTED — design proposal only; nothing in §4–§5 exists in `src/swarmy/` or `agents/` at HEAD.**
+
 ### 4.1 `ResourceLimits` (`src/swarmy/tools/limits.py`)
 
 ```python
@@ -222,6 +224,8 @@ containing the spread and status histogram; the summary is what the module's
 analysis tool consumes.
 
 ## 5. Module specification (`agents/race-detector/`)
+
+**Status: NOT IMPLEMENTED — design proposal only; the `agents/race-detector/` directory does not exist at HEAD.**
 
 ### 5.1 `AGENT.md`
 
@@ -330,8 +334,8 @@ sub-millisecond last-byte burst of §2.3) with **zero changes to
 | --- | --- | --- |
 | K1 | `_HostRateBucket` holds one slot refilled every `1/rate_limit`; consecutive request starts on one host are at least `1/rate_limit` apart. Defaults: `rate_limit=5` (≥200 ms), `max_concurrent_requests=8` | `tools/limits.py`, `core/config.py` |
 | K2 | Limits are "invariants, configurable, session-global"; per-agent limits are forbidden; any new outbound capability must integrate with the limiter | arch §6.4, SECURITY.md |
-| K3 | Module tools are plain module-level functions; nothing is injected. A module receives only the platform toolset (`http_*`, `memory_*`, `emit_event`, `session_info`, `update_finding_status`) | `modules/loader.py`, `core/session.py` |
-| K4 | The loader statically forbids `socket`, `urllib`, `http.client`, `httpx`, `aiohttp`, `requests`, `subprocess` and `asyncio.open_connection`/`start_server` in `tools/*.py` and `skills/**/*.py`; a violating module fails at session start | `modules/loader.py` (`_FORBIDDEN_NETWORK_ROOTS`, `_ASYNCIO_STREAM_ATTRS`), SECURITY.md |
+| K3 | Module tools are plain module-level functions; nothing is injected. A module receives only the platform toolset (`http_*`, `memory_*`, `update_finding_status`, `session_info`, and `emit_event` — the latter only when the manifest declares `events`) | `modules/loader.py`, `core/session.py` (`_module_platform_toolset`) |
+| K4 | The loader statically forbids `socket`, `urllib`, `http.client`, `httpx`, `aiohttp`, `requests`, `subprocess`, `asyncio.open_connection`/`start_server` and the `os.system`/`os.popen` calls in every `tools/*.py` (the non-tool `event_models.py`/`result.py` included — they are imported in-process, only tool discovery skips them) and `skills/**/*.py`; a violating module fails at session start | `modules/loader.py` (`_FORBIDDEN_NETWORK_ROOTS`, `_FORBIDDEN_PROCESS_ROOTS`, `_ASYNCIO_STREAM_ATTRS`, `_SKIP_TOOL_FILES`, `_scan_non_tool_file`), SECURITY.md |
 | K5 | The platform HTTP tools have no `count`/`repeat`/burst parameter — one tool call is one request | `tools/http/tools.py` |
 | K6 | Requirement from §2.3: spread 0.056–0.080 ms against a ~0.25 ms window; plain fan-out and barrier bursts produced 0 violations | §2.3, §3 |
 
@@ -405,10 +409,13 @@ requires the platform change.
 
 ## 10. Iteration 3 — the minimal sufficient platform change (design + prototype)
 
+**NOT IMPLEMENTED at HEAD — design + out-of-tree prototype only; invariant 7 is NOT relaxed in the shipped code; the §10.1 rows are pending changes.**
+
 **Decisions taken:** full platform tool `http_race`; risk class `destructive`;
-invariant 7 relaxed **deliberately** for the burst and to be recorded in the spec
-decision log when `http_race` lands (a **new** D-number: D46/D47 are taken by the M6
-console redesign and the nudge path).
+invariant 7 to be relaxed **deliberately** for the burst and to be recorded in the spec
+decision log when `http_race` lands (a **new** D-number: D46–D50 are taken — D46/D47 by the M6
+console redesign and the nudge path, D48 start screen, D49 existing-session dialog, D50 MCP
+servers; the next free number is D51).
 
 ### 10.1 Change surface
 
@@ -421,9 +428,9 @@ console redesign and the nudge path).
 | 5 | `tools/http/race.py` (new) | `RaceTransport`: coordinator flush, warmup delay, pinned-IP connect with original-host SNI, response parsing |
 | 6 | `tools/http/tools.py` | `http_race` tool, `swarmy_risk_class = destructive`, platform registration |
 | 7 | `guardrails/invariants.py` | Add `http_race` to `PLATFORM_HTTP_TOOLS` and `_TOOL_METHODS` (method taken from the call arguments, not from the name) — **without this the pipeline denies the tool** (verified in the prototype: `invariant:platform-http` blocked `http_race` until it was renamed) |
-| 8 | `events/models.py` | `RaceBatchCompletedPayload` + `_BUILTINS` entry; `HttpClientEvents.race_batch_completed` |
+| 8 | `events/models.py` (`_BUILTINS`) + `tools/http/client.py` (`HttpClientEvents`, the events Protocol) | `RaceBatchCompletedPayload` + `_BUILTINS` entry in `events/models.py`; `HttpClientEvents.race_batch_completed` in `tools/http/client.py` |
 | 9 | evidence | Per-response records + a `batch-summary` JSON artifact (spread, status histogram) |
-| 10 | `docs/development/spec.md` | a **new decision record** (D46/D47 are taken by M6): the burst bypasses the rate bucket and the normal semaphore but consumes `n` from `total_request_budget` and is capped by a session-global burst pool |
+| 10 | `docs/development/spec.md` | a **new decision record** (D46–D50 are taken; the next free number is D51): the burst bypasses the rate bucket and the normal semaphore but consumes `n` from `total_request_budget` and is capped by a session-global burst pool |
 
 ### 10.2 Prototype (measured, outside `src/`)
 
@@ -452,10 +459,12 @@ coordinator: all `N` requests park before the single tight flush.
 
 - **Invariant 1** (egress only via the client, post-pipeline): preserved —
   every request still runs the full pipeline; only the timing permit changes.
-- **Invariant 7** (session-global pressure): **relaxed by the burst decision** — the rate
-  bucket and the normal semaphore are bypassed for the burst, but the budget
-  is still consumed per request and the burst pool is session-global (one
-  limiter instance, summed across all delegations).
+- **Invariant 7** (session-global pressure): **would be relaxed by the burst
+  decision** (pending) — the rate bucket and the normal semaphore would be
+  bypassed for the burst, but the budget is still consumed per request and the
+  burst pool is session-global (one limiter instance, summed across all
+  delegations). At HEAD the relaxation is not in effect: `ResourceLimiter.acquire`
+  in `tools/limits.py` remains the single entry point and no burst fields exist.
 - **Invariant 4** (projection): preserved per response.
 - **Invariant 2** (journal before fan-out): `RaceBatchCompleted` rides the
   existing journal-first path.

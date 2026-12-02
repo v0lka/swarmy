@@ -95,6 +95,45 @@ def test_goal_file_with_resume_is_a_usage_error(tmp_path: Path) -> None:
     assert code == 2
 
 
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("--profile", "paranoid"),
+        ("--mode", "mission"),
+        ("--agents-dir", "modules"),
+        ("--session-dir", "other-session"),
+    ],
+)
+def test_fresh_start_overrides_with_resume_are_usage_errors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], flag: str, value: str
+) -> None:
+    """A fresh-start override next to ``--resume`` is rejected, never silently dropped.
+
+    The resumed session is rebuilt from its own ``session.yaml`` (only ``--model``
+    applies), so ``--profile paranoid`` on this path would quietly fall back to
+    the snapshotted profile — the CLI reports the combination instead (exit 2).
+    """
+    code = cli.main(["--resume", str(tmp_path), flag, value])
+    assert code == 2
+    assert flag in capsys.readouterr().err
+
+
+def test_resume_with_model_override_still_dispatches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--model`` is the one override the resume path honors (arch §13.1)."""
+    resumed: list[tuple[Path, str | None]] = []
+
+    async def fake_resume(session_dir: Path, model: str | None) -> int:
+        resumed.append((session_dir, model))
+        return 0
+
+    monkeypatch.setattr(cli, "_launch_resume", fake_resume)
+    code = cli.main(["--resume", str(tmp_path), "--model", "openai:gpt-4o"])
+    assert code == 0
+    assert resumed == [(tmp_path, "openai:gpt-4o")]
+
+
 def test_missing_explicit_goal_file_fails_fast(
     tmp_path: Path, guard_ui: list[bool], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -178,8 +217,13 @@ def test_broken_module_report_not_traceback(
         _raise_on_open(ModuleLoadError(["  - module loading failed, 1 problem(s):\n  - boom"])),
     )
     code = cli.main(
-        [str(tmp_path / "session.yaml"), "--agents-dir", str(agents_dir),
-         "--session-dir", str(tmp_path / "s")]
+        [
+            str(tmp_path / "session.yaml"),
+            "--agents-dir",
+            str(agents_dir),
+            "--session-dir",
+            str(tmp_path / "s"),
+        ]
     )
     assert code == 2
     assert guard_ui == []
@@ -222,9 +266,7 @@ def test_tool_registry_failure_is_rendered(
         "swarmy.core.session.Session.open",
         _raise_on_open(ToolRegistryError(["duplicate tool name 'probe'"])),
     )
-    code = cli.main(
-        [str(tmp_path / "session.yaml"), "--session-dir", str(tmp_path / "s")]
-    )
+    code = cli.main([str(tmp_path / "session.yaml"), "--session-dir", str(tmp_path / "s")])
     assert code == 2
     assert guard_ui == []
     assert "duplicate tool name" in capsys.readouterr().err

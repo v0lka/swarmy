@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from rich.console import Console
 from rich.text import Text
+from tests.helpers.textual import wait_until
 from tests.unit.tui.test_app_harness import make_session, static_text, status_text
 from textual.app import App
 from textual.widgets import ContentSwitcher, Static, Tab, Tabs
@@ -359,7 +360,9 @@ async def test_digit_8_opens_the_session_tab_in_the_wide_layout(tmp_path: Path) 
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await wait_until(
+                pilot, lambda: app.state.layout_mode == "wide", what="the wide layout applied"
+            )
             assert app.state.layout_mode == "wide"
             assert _tabs(app)[-1] == SESSION_TAB_ID
             assert [tab.label_text for tab in app.query_one("#tabs", Tabs).query(Tab)][
@@ -403,7 +406,9 @@ async def test_digit_8_opens_the_session_tab_in_the_stacked_layout(tmp_path: Pat
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(99, 40)) as pilot:
-            await pilot.pause(0.3)
+            await wait_until(
+                pilot, lambda: app.state.layout_mode == "narrow", what="the stacked layout applied"
+            )
             assert app.state.layout_mode == "narrow"
             assert _tabs(app) == list(TAB_IDS)
             await pilot.press("8")
@@ -427,7 +432,7 @@ async def test_ctrl_right_reaches_the_session_tab_and_wraps_past_it(tmp_path: Pa
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             await pilot.press("7")
             await pilot.pause()
             assert app.state.right_tab == "panel-approvals"
@@ -451,7 +456,7 @@ async def test_help_modal_names_the_session_tab_as_active(tmp_path: Path) -> Non
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             await pilot.press("8")
             await pilot.pause()
             await pilot.press("f1")
@@ -475,7 +480,7 @@ async def test_a_configured_secret_never_reaches_the_session_tab(tmp_path: Path)
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+            await pilot.pause()
             await pilot.press("8")
             await pilot.pause()
             assert SECRET_VALUE not in panel_text(app)

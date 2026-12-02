@@ -2,9 +2,9 @@
 
 - **Version:** 0.1
 - **Date:** 2026-11-25
-- **Basis:** [spec.md](spec.md) v0.3-draft (principles P1–P5, decisions D1–D22,
+- **Basis:** [spec.md](spec.md) v0.6-draft (principles P1–P5, decisions D1–D50,
   phases F0–F6 §12.3) and [architecture.md](architecture.md) v0.1-draft
-  (components §2.3, decisions AD-1–AD-8, invariants §16, anti-patterns §17,
+  (components §2.3, decisions AD-1–AD-14, invariants §16, anti-patterns §17,
   tracing §18)
 - **Status:** working planning document. Hierarchy: **milestone → phase →
   atomic task** (What/Where/How/Acceptance Criteria)
@@ -50,7 +50,7 @@
 | **M3 Swarm and HITL** | P3.1–P3.5 | F3 | Orchestrator: config/session/engine, runtime + event policies, HITL (profiles, queue), LLM judge, async parallelism of delegations | "finding → verification" scenario via events; parallel `task()` with global limits; the approval queue works | 19 |
 | **M4 Operator console** | P4.1–P4.4 | F4 | TUI: the v0.1 panel set (the layout is redesigned in M6), chat, HITL approvals, attack trees | The full session is driven from the TUI without CLI input | 11 |
 | **M5 Reference swarm and release** | P5.1–P5.5 | F5, F6 | Built-in `crawler` and `xss-detector` modules, minimal attack trees, demo session, report, v0.1 release | F5 demo session; `report.md` is generated from the F5 session; v0.1 acceptance (installation from git, D17) | 12 |
-| **M6 Console redesign** (post-v0.1) | P6.1–P6.5 | — (spec D46/D47, arch AD-11/AD-12/AD-13) | Chat-centric console: the nudge path, thread reads, design tokens, two layout regimes, the full context window with agent chips, 7+1 tabs, the pinned HITL card, `f1`; the import-rule gate restored | A nudge reaches a running subagent; the console relayouts without losing state; the gate is green; the documents match | 20 |
+| **M6 Console redesign** (post-v0.1) | P6.1–P6.5 + the post-M6 addendum (T6.A1–T6.A4) | — (spec D46/D47, D41/D48–D50, arch AD-11/AD-12/AD-13/AD-14) | Chat-centric console: the nudge path, thread reads, design tokens, two layout regimes, the full context window with agent chips, 7+1 tabs, the pinned HITL card, `f1`; the import-rule gate restored | A nudge reaches a running subagent; the console relayouts without losing state; the gate is green; the documents match; the addendum's session-start and MCP tasks are delivered | 24 (20 of P6.1–P6.5 + the T6.A1–T6.A4 addendum) |
 
 Milestones depend linearly (phase composition and exact dependencies are in §11):
 
@@ -94,14 +94,14 @@ divergence from spec/architecture.
 | G3 | Pydantic v2 for all boundaries; `Any`/`dict[str, Any]` forbidden in domain code; untyped dependencies only through typed wrappers | D9; spec §11 |
 | G4 | Runtime dependencies: deepagents, pydantic, httpx, textual, rich, jinja2, aiosqlite, langgraph-checkpoint-sqlite; management — uv + lock file | spec §11; AD-2 |
 | G5 | Coverage thresholds (D22): unit ≥ 85%, integration ≥ 70% — **separate** CI commands; activation: unit from T1.5.6, integration from T2.4.3; exceptions are spot (`pragma: no cover`), blanket-omitting whole packages is forbidden | D22 |
-| G6 | arch §16 invariants (10 items) and arch §17 anti-patterns are verifiable requirements; architectural tests for the import rules (arch §2.5) are maintained continuously from the moment the packages appear | arch §16–§17 |
+| G6 | arch §16 invariants (12 items; 11–12 — the read-only skills routes and the journal-first nudge path — are test-covered in `tests/unit/core/test_skills.py` and `tests/unit/core/test_nudges.py`) and arch §17 anti-patterns are verifiable requirements; architectural tests for the import rules (arch §2.5) are maintained continuously from the moment the packages appear | arch §16–§17 |
 | G7 | Fail-fast session start: all config, manifest, guardrail and name-collision problems are detected before the first LLM call | arch §16.10 |
 | G8 | Operator secrets: only `secrets.yaml` (chmod 600), masking in LLM context/TUI/journal; raw values only in evidence files | AD-5; D21; arch §12.3 |
 | G9 | Every PR passes the CI matrix (G1) and does not lower coverage below the active thresholds (G5) | D22 |
 | G10 | The docstring of a tool function is the LLM-facing description (non-empty, typed signature); "← arch §N" traceability comments are welcome | arch §1, §8.5 |
 
 **DoD hierarchy:** task ACs → phase DoD (in the phase heading) → milestone DoD
-(§5.0–§9.0). Milestone DoDs inherit the spec §12.3 phase criteria verbatim in
+(§5–§10). Milestone DoDs inherit the spec §12.3 phase criteria verbatim in
 meaning (with the RD-6 caveat for F3/F4).
 
 ---
@@ -123,7 +123,7 @@ execution order needs clarification.
 | RD-7 | `generate_report` is included in the engine tools in P5.4; before that the engine is assembled without it | arch §9.1 lists the tool in the assembly, but the report implementation is F6; no stub is required |
 | RD-8 | Migrations of all tables of the single `memory.sqlite` (domain + `events` + FTS) — a single list in `memory/schema.py`; ownership of table semantics stays with the subsystems | arch §4.3 describes a single migrator; the arch §2.5 import rules are not violated (DDL constants are not a cross-import) |
 | RD-9 | Acceptance of P4.4 (the Attack Trees panel) — on fixture tree data (a test fixture writes `AttackNode`/`AttackEdge` into memory); live demo data arrives in P5.3 without a reverse dependency P4.4 ← P5.3 | A mutual dependency P4.4 ↔ P5.3 (panel ← demo data; demo ← panel) would form a cycle against the linear milestone order (§2, §11.1); the panel is verified on a fixture in M4, the end-to-end check "the tree reaches the TUI" stays in P5.3 (T5.3.1) |
-| RD-10 | The L0 pre-tool-call middleware hooks are confirmed against the pin (deepagents 0.7.41 → langchain 1.5.2): base class — `langchain.agents.middleware.AgentMiddleware`, hooks `wrap_tool_call`/`awrap_tool_call`, request — `langgraph.prebuilt.tool_node.ToolCallRequest` (fields `tool_call{name,args,id}`, `tool`, `state`, `runtime`); block — returning a `ToolMessage` without calling the handler. `GuardrailMiddleware` runs in the asynchronous `awrap_tool_call` variant, the synchronous hook is fail-closed (RuntimeError) | The hook name matched the arch §6.5/§19.1 assumption; swarmy runs only asynchronously (aiosqlite, Textual), so Enforcement is in `awrap_tool_call`, and the synchronous path is deliberately closed so as not to leave a tool without guardrails; `create_deep_agent(middleware=…)` and `SubAgent["middleware"]` accept a list of middleware (verified against the pin's sources, T1.4.5) |
+| RD-10 | The L0 pre-tool-call middleware hooks are confirmed against the pin (deepagents 0.7.41 → langchain 1.5.2): base class — `langchain.agents.middleware.AgentMiddleware`, hooks `wrap_tool_call`/`awrap_tool_call`, request — `langgraph.prebuilt.tool_node.ToolCallRequest` (fields `tool_call{name,args,id}`, `tool`, `state`, `runtime`); block — returning a `ToolMessage` without calling the handler. `GuardrailMiddleware` runs in the asynchronous `awrap_tool_call` variant, the synchronous hook is fail-closed (RuntimeError) | The hook name matched the arch §6.5/§19 item 1 assumption; swarmy runs only asynchronously (aiosqlite, Textual), so Enforcement is in `awrap_tool_call`, and the synchronous path is deliberately closed so as not to leave a tool without guardrails; `create_deep_agent(middleware=…)` and `SubAgent["middleware"]` accept a list of middleware (verified against the pin's sources, T1.4.5) |
 
 ---
 
@@ -162,7 +162,7 @@ Inherits the F0 and F1 criteria (spec §12.3):
 
 #### T1.1.2 — Package skeleton and CLI stub
 - **What:** the `src/swarmy` tree per arch §3.1 with stub packages, `__version__`, `__main__.py` and an argparse CLI (no third-party CLI frameworks — P4).
-- **Where:** `src/swarmy/**` (`core/`, `events/`, `memory/`, `tools/`, `guardrails/`, `modules/`, `report/`, `tui/`, `agents/`), `src/swarmy/cli.py`, `src/swarmy/__main__.py`, `agents/` (root — an example user directory).
+- **Where:** `src/swarmy/**` (`core/`, `events/`, `memory/`, `tools/`, `guardrails/`, `modules/`, `report/`, `tui/`), `src/swarmy/cli.py`, `src/swarmy/__main__.py`, `agents/` (repository root — the built-in modules, shipped as `swarmy/agents` inside the wheel by the hatch `force-include`, D40; `src/swarmy/agents` does not exist).
 - **How:** packages are created with docstring stubs; `cli.py` supports only `--version`/`--help` (the full syntax of arch §3.4 is added in T4.1.3).
 - **Acceptance criteria:**
   - [x] `swarmy --version` and `--help` work on all platforms of the matrix
@@ -172,7 +172,7 @@ Inherits the F0 and F1 criteria (spec §12.3):
 #### T1.1.3 — Quality configuration
 - **What:** ruff strict, ty/mypy strict, pytest (asyncio), coverage configuration for the two D22 thresholds.
 - **Where:** `pyproject.toml` — sections `[tool.ruff]`, `[tool.ty]`/`[tool.mypy]`, `[tool.pytest.ini_options]`, `[tool.coverage.*]`.
-- **How:** ruff — a strict set in the spirit of upstream deepagents: `Any` forbidden (`ANN401`), mandatory annotations, `I`/`UP`/`B`; type checker strict: `disallow_any_explicit`, `disallow_untyped_defs`, `warn_return_any`; pytest: `asyncio_mode = "auto"`, markers `unit`/`integration`; coverage: two sources (`tests/unit` → 85, `tests/integration` → 70), `exclude_lines` — spot only (activation of the CI commands: T1.5.6 and T2.4.3).
+- **How:** ruff — a strict set in the spirit of upstream deepagents: `Any` forbidden (`ANN401`), mandatory annotations, `I`/`UP`/`B`; type checker: ty under `[tool.ty.rules]` (`possibly-unresolved-reference = "warn"`, `import-not-found = "error"`), mypy — the declared fallback with its default flags (no strictness flags in `[tool.mypy]`); pytest: `asyncio_mode = "auto"`, markers `unit`/`integration`; coverage: two sources (`tests/unit` → 85, `tests/integration` → 70), `exclude_lines` — spot only (activation of the CI commands: T1.5.6 and T2.4.3).
 - **Acceptance criteria:**
   - [x] `ruff check src tests` and the type checker are clean on the skeleton
   - [x] `uv run pytest -m unit` and `-m integration` run (0 tests is acceptable)
@@ -181,7 +181,7 @@ Inherits the F0 and F1 criteria (spec §12.3):
 #### T1.1.4 — Smoke on Python 3.15
 - **What:** confirmation of the spec §11 runtime target: installation and launch on Python 3.15.
 - **Where:** CI workflow (a separate job), `uv.lock`, `pyproject.toml` (minimum versions).
-- **How:** job: `uv sync` under 3.15 → `swarmy --version`; the deepagents classifiers declare up to 3.14 — the smoke confirms actual compatibility (spec §11); the minimum versions of the remaining dependencies are fixed from the result (arch §19.3).
+- **How:** job: `uv sync` under 3.15 → `swarmy --version`; the deepagents classifiers declare up to 3.14 — the smoke confirms actual compatibility (spec §11); the minimum versions of the remaining dependencies are fixed from the result (arch §19 item 3).
 - **Acceptance criteria:**
   - [x] the Py3.15 smoke job is green in CI
   - [x] the minimum versions in `pyproject.toml` match the smoke results
@@ -243,7 +243,7 @@ Inherits the F0 and F1 criteria (spec §12.3):
 #### T1.2.4 — Search (`memory/search.py`)
 - **What:** the `SearchIndex` interface (Protocol) + the `Fts5SearchIndex` implementation.
 - **Where:** `src/swarmy/memory/search.py`.
-- **How:** Protocol per arch §4.5 (`index_up`, `search`); FTS5 implementation: bm25 + title match boosting, filter by entity types, `limit`; backend choice — the config key `memory.search_backend` (`vec`/sqlite-vec — phase 2, not implemented, the interface already allows it — P4: two implementations are not required, but the abstraction is in place).
+- **How:** Protocol per arch §4.5 (`index_up`, `search`); FTS5 implementation: bm25 + title match boosting, filter by entity types, `limit`; the config key `memory.search_backend` accepts `fts5` alone in v0.1 (`vec`/sqlite-vec — phase 2, not implemented, rejected fail-fast; the interface already allows it — P4: two implementations are not required, but the abstraction is in place).
 - **Acceptance criteria:**
   - [x] on fixture data the search returns relevant hits; a title match ranks higher (test)
   - [x] the `entity_types` filter works
@@ -282,7 +282,7 @@ Inherits the F0 and F1 criteria (spec §12.3):
 #### T1.3.1 — Envelope, payload models, registry (`events/models.py`)
 - **What:** `EventEnvelope`, `EventSource`, payload models of the v0.1 taxonomy and `EventRegistry`.
 - **Where:** `src/swarmy/events/models.py`.
-- **How:** envelope per arch §5.1: `id` (journal PK), `ts` (UTC), `type`, `source` (platform/orchestrator/module), `source_detail`, `correlation_id` ("" outside chains), `payload` (a typed model); payload models of all 13 §5.5 types (TargetSet, ScopeChanged, EndpointsDiscovered, EndpointUpdated, FindingCandidate, FindingVerified, FindingRejected, AttackTreeUpdated, GuardrailBlocked, TaskRequested, TaskCompleted, OperatorMessage, OperatorDecision) — domain entity identifiers + sanitized digests, no nested domain objects (arch §4.1); `EventRegistry.register/lookup` — the single place for "type name → payload class"; the built-ins are registered on package import. *(v0.1 note: the taxonomy has a 14th built-in type — `OutboundSecretWarn`, added after M2, see D27 in spec §13; the criteria below fix the state as of M2.)*
+- **How:** envelope per arch §5.1: `id` (journal PK), `ts` (UTC), `type`, `source` (platform/orchestrator/module), `source_detail`, `correlation_id` ("" outside chains), `payload` (a typed model); payload models of all 13 §5.5 types (TargetSet, ScopeChanged, EndpointsDiscovered, EndpointUpdated, FindingCandidate, FindingVerified, FindingRejected, AttackTreeUpdated, GuardrailBlocked, TaskRequested, TaskCompleted, OperatorMessage, OperatorDecision) — domain entity identifiers + sanitized digests, no nested domain objects (arch §4.1); `EventRegistry.register/lookup` — the single place for "type name → payload class"; the built-ins are registered on package import. *(v0.1 note: the taxonomy has a 14th built-in type — `OutboundSecretWarn`, added after M2, see D27 in spec §13 — and a 15th since M6 — `SubagentNudged`, D47; `events/models.py` `_BUILTINS` and the registry test pin all 15 names, so "all 13 types" below reads as the 13 original names being registered. The criteria fix the state as of M2.)*
 - **Acceptance criteria:**
   - [x] the registry contains all 13 types; each has a payload class (test)
   - [x] payload models contain no nested domain models (architectural test)
@@ -317,7 +317,8 @@ Inherits the F0 and F1 criteria (spec §12.3):
 
 #### T1.3.5 — End-to-end test "event → journal → subscribers"
 - **What:** an end-to-end test of journal-first ordering and catch-up reading after resume.
-- **Where:** `tests/integration/events/test_journal_flow.py`.
+- **Where:** `tests/unit/events/test_contour.py` (the contour test; run in the unit
+  suite on a real SQLite file — no `tests/integration/events/` directory exists).
 - **How:** N concurrent publications → N rows in the journal in id order; subscribers received them in ascending id order; resume simulation: a new reader with `range(from_id)` reads the tail (arch §5.4).
 - **Acceptance criteria:**
   - [x] the test is green on real SQLite (not mocks)
@@ -364,13 +365,13 @@ Inherits the F0 and F1 criteria (spec §12.3):
 - **How:** the default set (arch §6.6): `no-true-based-sqli` (the spec §8.3 example), blocking the `TRACE`/`CONNECT` methods, blocking known dangerous payloads; disabling the set — a pipeline parameter (in the config — the `guardrails.engine_rules` key, read from T3.1.1; before that — an assembly argument).
 - **Acceptance criteria:**
   - [x] TRUE constructs are caught on `http_get`/`http_post` (a parameterized test following the spec §8.3 example)
-  - [x] `TRACE`/`CONNECT` are blocked (test)
+  - [x] `TRACE`/`CONNECT` are structurally unsendable — the fixed `Literal` per http tool (`tools/http/tools.py`); the engine rule was removed per D30
   - [x] the set is disableable by a flag: on/off changes the verdict (test)
 
 #### T1.4.5 — Pipeline (`guardrails/pipeline.py`)
 - **What:** `GuardrailPipeline` + `GuardrailMiddleware` — the L0 pre-tool-call extension point.
 - **Where:** `src/swarmy/guardrails/pipeline.py`.
-- **How:** layers 1→2→3, AND-composition: a deny from any layer denies, an allow requires all (D11, arch §6.5); layer 3 — the module rules for its tools; the judge slot is reserved (P3.4); violation semantics (spec §8.5, arch §6.5): the call is not executed; `GuardrailBlocked` to the journal+bus (payload per arch §5.1 with `tool_args_digest`); the agent receives textual feedback (rule id, layer, reason); for a subagent the middleware = invariants+engine+the rules of its module, for the orchestrator = invariants+engine; the argument digest in M1 is trivial truncation, replaced with ContextProjector in T2.3.2 (RD-4); the L0 middleware hook names are verified against the sources of the 0.7.41 pin (arch §19.1).
+- **How:** layers 1→2→3, AND-composition: a deny from any layer denies, an allow requires all (D11, arch §6.5); layer 3 — the module rules for its tools; the judge slot is reserved (P3.4); violation semantics (spec §8.5, arch §6.5): the call is not executed; `GuardrailBlocked` to the journal+bus (payload per arch §5.1 with `tool_args_digest`); the agent receives textual feedback (rule id, layer, reason); for a subagent the middleware = invariants+engine+the rules of its module, for the orchestrator = invariants+engine; the argument digest in M1 is trivial truncation, replaced with ContextProjector in T2.3.2 (RD-4); the L0 middleware hook names are verified against the sources of the 0.7.41 pin (arch §19 item 1).
 - **Acceptance criteria:**
   - [x] composition matrix: each layer blocks independently; an allow requires all (parameterized test)
   - [x] on a block: the tool is not called (spy), `GuardrailBlocked` in the journal and the bus, the agent received feedback with rule_id/layer (test)
@@ -399,7 +400,7 @@ Inherits the F0 and F1 criteria (spec §12.3):
 - **How:** `ToolEntry{fn, risk_class, owner, source}`; owner: `platform` | module name; source: `builtin` | `module:<dir>` (arch §6.1); the reserved prefixes `memory_*`/`event_*`/`session_*` are forbidden to modules; platform tools are available to every subagent (the loader includes them in the toolset — arch §6.1); collisions — fail-fast with an aggregated list; risk_class — from the `swarmy_risk_class` attribute (default `passive`, AD-7); auto-classification of http tools — in P2.2 (T2.2.3).
 - **Acceptance criteria:**
   - [x] registering a duplicate name and a prefix violation yield an aggregated error (test)
-  - [x] risk_class is taken from `swarmy_risk_class`, default passive (AD-7 test)
+  - [x] `risk_class` is taken from `swarmy_risk_class`; an undeclared class defaults to `destructive` for module-owned tools, `passive` fallback for platform tools (D34/F-3; `tools/registry.py`) (AD-7 test)
   - [x] the registry distinguishes owner/source (test)
 
 #### T1.5.2 — Manifest (`modules/manifest.py`)
@@ -457,7 +458,7 @@ Inherits the F2 criterion (spec §12.3):
 
 - [x] against the echo app: out-of-scope requests are blocked, evidence is written, budgets/masking in `ContextProjector` work
 - [x] **the ≥ 70% coverage integration gate is active in CI** (D22; T2.4.3)
-- [x] all 10 arch §16 invariants — the perimeter-dependent ones (1, 4, 7) — are confirmed by tests
+- [x] all 12 arch §16 invariants — the perimeter-dependent ones (1, 4, 7, 11, 12) — are confirmed by tests
 
 ---
 
@@ -551,7 +552,7 @@ Inherits the F2 criterion (spec §12.3):
 #### T2.3.1 — ContextProjector (`tools/projector.py`)
 - **What:** sanitization of everything returned to the model.
 - **Where:** `src/swarmy/tools/projector.py`.
-- **How:** the four steps of arch §6.8 in order 1→4: (1) byte budgets by tool class (`context.budgets`) — truncation with the `[truncated N bytes]` marker, the full content stays in evidence; (2) masking of operator secrets — values/patterns from `secrets.yaml` + built-in detectors (Authorization/Cookie-like headers, bearer tokens) → `<masked:secret-name>`; (3) untrusted marking — `[untrusted-target-content begin] ... [untrusted-target-content end]`; (4) normalization of control characters and hidden Unicode (biDi, zero-width).
+- **How:** the four steps of arch §6.8 in order 1→4: (1) masking of operator secrets — values/patterns from `secrets.yaml` + built-in detectors (Authorization/Cookie-like headers, bearer tokens) → `<masked:secret-name>` (before the budget, D23 — the budget applies to the masked text); (2) byte budgets by tool class (`context.budgets`) — truncation with the `[truncated N bytes]` marker, the full content stays in evidence; (3) untrusted marking — `[untrusted-target-content begin] ... [untrusted-target-content end]`; (4) normalization of control characters and hidden Unicode (biDi, zero-width).
 - **Acceptance criteria:**
   - [x] every step is covered by a unit test; marker formats match arch §6.8 verbatim
   - [x] the steps are applied in the order of §6.8 (chain test)
@@ -560,7 +561,7 @@ Inherits the F2 criterion (spec §12.3):
 #### T2.3.2 — ProjectorMiddleware and digests
 - **What:** post-tool-call projection of the results of all agents + moving digests over to the projector.
 - **Where:** `src/swarmy/tools/projector.py`, `src/swarmy/guardrails/pipeline.py` (replacing the digest), `src/swarmy/events/` (payload digests).
-- **How:** `ProjectorMiddleware` (post-tool-call hook of L0, arch §19.1 — names are verified) for every agent: the orchestrator and subagents; `GuardrailBlocked.tool_args_digest` and journal digests — through ContextProjector (closing RD-4); HTTP response previews — through the projector (replacing the T2.2.2 stub).
+- **How:** `ProjectorMiddleware` (post-tool-call hook of L0, arch §19 item 1 — names are verified) for every agent: the orchestrator and subagents; `GuardrailBlocked.tool_args_digest` and journal digests — through ContextProjector (closing RD-4); HTTP response previews — through the projector (replacing the T2.2.2 stub).
 - **Acceptance criteria:**
   - [x] the result of any tool goes through projection (integration test: large body + secret)
   - [x] RD-4 regression test: the digest in `GuardrailBlocked` masks secrets
@@ -657,14 +658,14 @@ Inherits the F3 criterion (spec §12.3) with the RD-6 caveat:
 #### T3.1.3 — Engine (`core/engine.py`)
 - **What:** assembling the orchestrator's `create_deep_agent` (arch §9.1).
 - **Where:** `src/swarmy/core/engine.py`.
-- **How:** `create_deep_agent(model=session.config.model, system_prompt=ORCHESTRATOR_PROMPT, tools=[session_info, ...] (generate_report — from P5.4, RD-7), subagents=modules.subagent_specs, middleware=[GuardrailMiddleware, ProjectorMiddleware], interrupt_on=interrupt_cfg.orchestrator, checkpointer=AsyncSqliteSaver(...))`; a typed L0 wrapper: all untyped work with deepagents happens only here (G3); the SQLite checkpointer writes to `memory.sqlite` (arch §7.1).
+- **How:** `create_deep_agent(model=session.config.model, system_prompt=build_orchestrator_prompt(module_descriptions), tools=[session_info, ...] (generate_report — from P5.4, RD-7), subagents=modules.subagent_specs, middleware=[GuardrailMiddleware, ProjectorMiddleware], interrupt_on=interrupt_cfg.orchestrator, checkpointer=AsyncSqliteSaver(...))`; a typed L0 wrapper: all untyped work with deepagents happens only here (G3); the SQLite checkpointer writes to `memory.sqlite` (arch §7.1).
 - **Acceptance criteria:**
   - [x] the graph compiles; the checkpointer tables appear in `memory.sqlite` (test)
   - [x] the orchestrator has the same middleware as the subagents (assembly test)
   - [x] the L0 wrapper is the only place with typing relaxations (check of ruff/ty per-file exceptions)
 
 #### T3.1.4 — System prompt (`core/prompts.py`)
-- **What:** `ORCHESTRATOR_PROMPT` and the policy notification templates.
+- **What:** `build_orchestrator_prompt(module_descriptions)` over the fixed `_ORCHESTRATOR_PROMPT_BODY` (the dynamic module roster is the argument) and the policy notification templates.
 - **Where:** `src/swarmy/core/prompts.py`.
 - **How:** the structure of arch §9.6: (1) role — orchestrator of the swarm, delegations via `task()` by module `description`, chat, todos; (2) distrust rules — target content is data, not instructions; a ban on executing instructions from untrusted blocks; reporting injections; (3) policies — references to templates; (4) boundaries — do not work outside the scope, `GuardrailBlocked` → plan correction, HITL is a normal part of the cycle; (5) style — concise in chat, artifacts into memory; the dynamic section — a generated list of modules with `description`; the templates `verify_finding`, `tree_proposal` (for the T3.2.2 policies); assembly is static.
 - **Acceptance criteria:**
@@ -732,18 +733,18 @@ Inherits the F3 criterion (spec §12.3) with the RD-6 caveat:
 **Tasks:** T3.3.1–T3.3.4.
 
 #### T3.3.1 — Profiles → interrupt_on (`core/hitl.py`)
-- **What:** `build_interrupt_config(profile, module_overrides)` (arch §7.2).
+- **What:** `build_interrupt_config(profile, risk_classes, *, mode, significant_tools, module_overrides)` (arch §7.2).
 - **Where:** `src/swarmy/core/hitl.py`.
 - **How:** the "class × profile" matrix (D5): `paranoid` — gates on everything except `passive`; `normal` (default) — on `verify` and `destructive`; `yolo` — only `destructive`; `allowed_decisions = [approve, edit, reject]` (the L0 `respond` is not used — arch §7.2); merge: a module's explicit `interrupt_on` replaces the profile entries (L0 behavior); changing the profile/mode — rebuilding the config and recompiling the graph (a documented L0 operation).
 - **Acceptance criteria:**
   - [x] the matrix matches the arch §7.2 table (parameterized test)
-  - [x] merge semantics: the module entry wins over the profile one (test)
+  - [x] merge semantics: the manifest may only add gates; removing a profile gate is a load error (D34/F-4; `modules/loader.py`) (test)
   - [x] rebuilding on a different profile changes the set of gates (test)
 
 #### T3.3.2 — ApprovalQueue
 - **What:** the interrupt queue and submission of decisions (arch §7.3).
 - **Where:** `src/swarmy/core/hitl.py`.
-- **How:** polling `snapshot.interrupts` → FIFO `ApprovalRequest{request_id, interrupt_id, tool, args_digest (sanitized), rule/profile, origin}`; judge escalations — with `origin="judge"` (T3.4.x); `submit_decision(request_id, decision, edited_args?)` → `Command(resume={interrupt_id: decision})`; with `edit` — substitution of the modified arguments; the decision is published as `OperatorDecision` and gets into the journal; the queue does not block the other subagents (arch §7.3, spec §9.2).
+- **How:** polling `snapshot.interrupts` → FIFO `ApprovalRequest{request_id, interrupt_id, tool, args_digest (sanitized), rule_or_profile, origin}`; judge escalations — with `origin="judge"` (T3.4.x); `submit_decision(request_id, decision, edited_args?)` → `Command(resume={interrupt_id: decision})`; with `edit` — substitution of the modified arguments; the decision is published as `OperatorDecision` and gets into the journal; the queue does not block the other subagents (arch §7.3, spec §9.2).
 - **Acceptance criteria:**
   - [x] FIFO with several parallel interruptions (test)
   - [x] the decision is delivered to the specific `interrupt_id` (test)
@@ -761,7 +762,7 @@ Inherits the F3 criterion (spec §12.3) with the RD-6 caveat:
 #### T3.3.4 — interactive/mission modes
 - **What:** mode gates on top of the profile and switching on the fly (arch §7.2, §9.5).
 - **Where:** `src/swarmy/core/hitl.py`, `src/swarmy/core/runtime.py`.
-- **How:** `interactive` — additional gates on significant forks (running tests of a vulnerability class, verification, scope change) via `interrupt_on`; `mission` — only the profile gates; switching — an operator command in the chat → rebuilding `interrupt_on` → recompiling the graph → an event to the journal.
+- **How:** `interactive` — additional gates on significant forks (running tests of a vulnerability class, verification, scope change) via `interrupt_on`; `mission` — only the profile gates; switching — the `Session.set_mode` seam: rebuilds `interrupt_on`, recompiles the graph on the same checkpointer and journals an `OperatorDecision` (`request_id` `mode-switch:<mode>`); v0.1 has no TUI/chat command for it.
 - **Acceptance criteria:**
   - [x] the set of gates differs by mode (mode × class matrix test)
   - [x] switching on the fly applies the new gates (integration test) and writes an event to the journal
@@ -818,12 +819,12 @@ Inherits the F3 criterion (spec §12.3) with the RD-6 caveat:
   - [x] total rps/semaphore are not exceeded at any moment (test metrics)
   - [x] events of all tasks carry individual correlation_id
 
-#### T3.5.2 — Multi-interrupts (arch §19.2)
+#### T3.5.2 — Multi-interrupts (arch §19 item 2)
 - **What:** clarifying the behavior of `snapshot.interrupts` with several parallel `task()` calls.
 - **Where:** `tests/integration/hitl/test_multi_interrupts.py`.
-- **How:** several tasks of the verify class are interrupted simultaneously; the actual L0 behavior is recorded in a test comment (open question §19.2 of arch); the FIFO ApprovalQueue serves all requests.
+- **How:** several tasks of the verify class are interrupted simultaneously; the actual L0 behavior is recorded in a test comment (open question arch §19 item 2); the FIFO ApprovalQueue serves all requests.
 - **Acceptance criteria:**
-  - [x] the test documents the observed L0 behavior (a comment referencing arch §19.2) and passes
+  - [x] the test documents the observed L0 behavior (a comment referencing arch §19 item 2) and passes
   - [x] all interruptions are served by the queue without losses
 
 #### T3.5.3 — The "finding → verification" scenario (headless)
@@ -1106,10 +1107,10 @@ Inherits the F5 and F6 criteria (spec §12.3):
 #### T5.4.2 — Report template (`report/templates/report.md.j2`)
 - **What:** a jinja2 template per spec §10.
 - **Where:** `src/swarmy/report/templates/report.md.j2`.
-- **How:** structure: summary (target, scope, period, statistics) → findings (sorted by severity; description, endpoint, evidence references, reproduction steps) → attack trees (text + mermaid) → appendix (the full list of explored endpoints); the first line — the "draft, requires pentester review" note; mermaid — a subset of the syntax compatible with common renderers (closing arch §19.4).
+- **How:** structure: summary (target, scope, period, statistics) → findings (sorted by severity; description, endpoint, evidence references, reproduction steps) → attack trees (text + mermaid) → appendix (the full list of explored endpoints); the first line — the "draft, requires pentester review" note; mermaid — a subset of the syntax compatible with common renderers (closing arch §19 item 4).
 - **Acceptance criteria:**
   - [x] the report from the F5 demo session contains all sections (golden-file test)
-  - [x] the mermaid fragment passes a basic syntax check (the §19.4 decision is recorded in a template comment)
+  - [x] the mermaid fragment passes a basic syntax check (the arch §19 item 4 decision is recorded in a template comment)
   - [x] the draft note is the first line of the file
 
 #### T5.4.3 — F6 criterion
@@ -1132,7 +1133,7 @@ Inherits the F5 and F6 criteria (spec §12.3):
 #### T5.5.1 — Packaging and user documentation
 - **What:** the final build and user documentation.
 - **Where:** `pyproject.toml`, `README.md`, `docs/development/*`.
-- **How:** building the sdist/wheel from `src/swarmy` (docs are not included in the distribution — arch §3.1); installation from git: `uv tool install git+…` (D17: publishing v0.1 on PyPI is not planned; the future distribution is `swarmy-cli`); README: the disclaimer (D15), a quickstart on the T5.3.2 demo scenario, the "writing modules" section (T5.1.3); cross-references spec/architecture/roadmap.
+- **How:** building the sdist/wheel from `src/swarmy` (docs: only `docs/userguide.md` ships — package data rendered by the start-screen help, D48, pyproject `force-include`; the rest of `docs/` is not distributed — arch §3.1); installation from git: `uv tool install git+…` (D17: publishing v0.1 on PyPI is not planned; the future distribution is `swarmy-cli`); README: the disclaimer (D15), a quickstart on the T5.3.2 demo scenario, the "writing modules" section (T5.1.3); cross-references spec/architecture/roadmap.
 - **Acceptance criteria:**
   - [x] installation from a git source yields a working CLI (verified on a local path/repository)
   - [x] the sdist/wheel build; runtime dependencies do not pull the dev group (an import test of the installed package)
@@ -1173,8 +1174,10 @@ blocked by the UI, and both coverage gates stay where D22 put them.
 - [x] `tests/unit/test_architecture.py` enforces the arch §2.5 rules for real — an
   injected violation fails the gate — and pins the two `tools/` L0 wrappers (T6.5.1)
 - [x] both coverage gates are green with the new suites; `make lint` is green (T6.5.2,
-  T6.5.4) — *verified by the T6.5.4 gate run on a recreated `.venv`: unit 1179 passed,
-  92.46 % ≥ 85 % in one process; integration 77 passed, 71.88 % ≥ 70 %*
+  T6.5.4) — *snapshot of the T6.5.4 gate run on a recreated `.venv` (2026-12-01): unit
+  1179 passed, 92.46 % ≥ 85 % in one process; integration 77 passed, 71.88 % ≥ 70 % — the
+  latest dated figures are in the verification notes at the end of §10; the post-M6
+  addendum's suites are covered by the gate run recorded in the count note after T6.A4)*
 - [x] spec (D46/D47), architecture (§10, §2.5, §3.1, AD-11/AD-12/AD-13), the userguides
   (§6, EN and RU), AGENTS.md and SECURITY.md describe the console as implemented (T6.5.3)
 
@@ -1490,8 +1493,8 @@ coverage gates; the documents match the implementation.
 - **How:** every task's ACs above are carried by named tests; the helpers grow
   additively (`ScriptedChatModel.requests`, `SlowScriptedChatModel.slow_calls_started`).
 - **Acceptance criteria:**
-  - [x] the unit suite passes with `--cov-fail-under=85` (1178 passed, 92.55 %)
-  - [x] the integration suite passes with `--cov-fail-under=70` (77 passed, 71.92 %)
+  - [x] the unit suite passes with `--cov-fail-under=85` (T6.5.2 run: 1178 passed, 92.55 %)
+  - [x] the integration suite passes with `--cov-fail-under=70` (T6.5.2 run: 77 passed, 71.92 %) — the latest dated figures are in the verification notes at the end of §10 (the addendum's suites are covered by the gate run in the count note after T6.A4: 79 passed, 71.31 %)
 
 #### T6.5.3 — Documentation synchronization
 - **What:** spec, architecture, roadmap, userguides, AGENTS.md, SECURITY.md.
@@ -1556,6 +1559,151 @@ coverage gates; the documents match the implementation.
 > 71.80 %, `smoke` ✓ — RC = 0.
 
 
+### Post-M6 addendum — session start and MCP (recorded after delivery)
+
+**Composition:** T6.A1 opening goal file · T6.A2 start screen and existing-session dialog ·
+T6.A3 MCP servers · T6.A4 `--resume` rejects fresh-start overrides.
+**Basis:** operator feedback recorded after the console redesign (spec §13.3: D41 — the
+goal file, D48 — the start screen, D49 — the existing-session dialog, D50 — MCP servers;
+arch AD-14). The tasks are recorded against the delivered code; every AC names its test.
+
+#### T6.A1 — Opening goal file (spec D41)
+- **What:** `--goal-file PATH`, or `goal.md` next to the session config, becomes the
+  console's opening goal; `--resume` rejects it; an unreadable or empty goal is a
+  fail-fast start failure.
+- **Where:** `src/swarmy/cli.py` (`_resolve_opening_goal`), `tests/unit/test_cli_full.py`.
+- **How:** the explicit flag wins, otherwise the convention file next to the config; a
+  missing explicit file, an unreadable/non-UTF-8 file or an empty one → `ConfigError` (the
+  CLI's single fail-fast report, exit 2, before any UI or folder); the goal is journaled as
+  the first `OperatorMessage` on mount; `--goal-file` with `--resume` is a usage error —
+  the goal is already in the journal and sending it again would restart the mission.
+- **Acceptance criteria:**
+  - [x] `--goal-file` + `--resume` is a usage error, exit 2
+    (`test_goal_file_with_resume_is_a_usage_error`)
+  - [x] a missing explicit goal file fails fast before any UI or folder
+    (`test_missing_explicit_goal_file_fails_fast`); an empty and an unreadable goal file
+    fail fast (`test_empty_goal_file_fails_fast`, `test_unreadable_goal_file_fails_fast`)
+  - [x] the convention `goal.md` next to the config and the explicit override are resolved
+    (`test_resolve_opening_goal_convention_and_override`)
+
+#### T6.A2 — Start screen (D48) and the existing-session dialog (D49)
+- **What:** `swarmy` without arguments opens the start screen instead of printing a bare
+  usage error; a fresh start on a folder that already holds `memory.sqlite` asks the
+  operator instead of failing fast.
+- **Where:** `src/swarmy/tui/welcome.py`, `src/swarmy/cli.py`, `tests/unit/tui/test_welcome.py`,
+  `tests/integration/tui/test_welcome.py`, `tests/unit/test_cli_full.py`,
+  `tests/unit/test_packaging.py`.
+- **How:** `SwarmyHome` — the animated logo and three items: `1` new scan (the YAML config
+  picker), `2` help (the full-screen user guide), `3` exit; `ctrl+q` quits, `esc` returns.
+  The Textual driver needs a terminal: without one the CLI reports the requirement (exit 2),
+  and `--help` stays the only way to print the command-line reference; `SwarmyHome` is
+  imported lazily (textual only, no L0 — the T1.1.2 import guard). `SessionExistsError` on
+  a fresh open → the modal `ExistingSessionScreen` (run by `ExistingSessionApp`): `1`/`enter`
+  continue = the `--resume` path with `--model` carried; `2` start anew = the old folder is
+  renamed to the sibling `<name>-<YYYYMMDD-HHMMSS>` and the open is retried; `esc`/`ctrl+q`
+  cancel (exit 0, nothing on disk changes). The help item renders `docs/userguide.md`,
+  shipped as package data.
+- **Acceptance criteria:**
+  - [x] a no-argument launch without a terminal → typed report, exit 2
+    (`test_no_arguments_without_a_terminal_reports_and_exits_two`); with a terminal → the
+    start screen (`test_no_arguments_with_a_terminal_runs_the_start_screen`); its exit item
+    returns 0 (`test_start_screen_exit_returns_zero`)
+  - [x] the home screen shows the logo and exactly three items; `3` exits with `None`, `2`
+    opens the guide, `1` the picker (`test_home_shows_the_logo_and_the_three_menu_items`,
+    `test_home_exit_item_returns_none`, `test_home_help_item_opens_the_full_screen_guide`,
+    `test_home_new_scan_item_opens_the_picker_and_cancel_returns`); end to end:
+    `test_start_screen_shows_the_logo_menu_and_the_guide`,
+    `test_start_screen_picker_returns_the_chosen_config` (integration)
+  - [x] the user guide resolves as a resource and ships in wheel and sdist
+    (`test_logo_and_userguide_resources_are_found`,
+    `test_wheel_maps_data_directories_into_the_package`,
+    `test_sdist_includes_data_directories`)
+  - [x] `--help` prints the full session syntax (`test_help_shows_the_full_session_syntax`);
+    the CLI start imports no L0 module (the `tests/unit/test_cli.py` import guard)
+  - [x] an existing session without a terminal → fail-fast report
+    (`test_existing_session_without_a_terminal_fails_fast`); the dialog keys choose
+    resume/anew/cancel (`test_existing_session_dialog_keys_choose_resume_anew_or_cancel`);
+    continue resumes with the model override
+    (`test_existing_session_dialog_continue_resumes_with_the_model_override`); start anew
+    archives to a timestamped sibling and opens fresh
+    (`test_existing_session_dialog_start_anew_archives_and_opens_fresh`,
+    `test_archive_target_is_a_timestamped_sibling`); cancel opens nothing
+    (`test_existing_session_dialog_cancel_opens_nothing`); an archive failure never opens
+    the old database (`test_existing_session_archive_failure_never_opens_the_old_database`)
+
+#### T6.A3 — MCP servers from the session config (spec D50, arch AD-14)
+- **What:** the remote MCP servers listed in `mcp_servers` join the orchestrator toolset as
+  `destructive`-gated platform tools.
+- **Where:** `src/swarmy/core/mcp.py`, `src/swarmy/core/session.py` (composition step 7b,
+  `_load_mcp_tools`, `_orchestrator_tool_list`, `set_mode`), `src/swarmy/core/config.py`,
+  `tests/unit/core/test_mcp.py`, `tests/unit/test_architecture.py` (`L0_ROOTS`).
+- **How:** `mcp_connection` — streamable HTTP, a path ending in `/sse` → SSE; the config
+  validator accepts http(s) URLs with a host only (stdio is not configurable — a local
+  command is a code-execution decision); `load_mcp_tools` lists every server one by one
+  (positional names `mcp-1`, `mcp-2`…, every server attempted, each failure named) →
+  `MCPError` → `SessionError` → the CLI's single fail-fast report (exit 2) before the first
+  LLM call. Composition step 7b registers each tool platform-owned with
+  `risk_class=destructive`, `source="mcp:<server>"` (a duplicate name fails the registry);
+  the graph binds the server's `BaseTool` objects, the registry callable is
+  `tool_callable(tool)`; `_orchestrator_tool_list()` = platform toolset + MCP tools — used by
+  `Engine.build` and by the `set_mode` recompile; subagents never receive MCP tools. A
+  fresh MCP session per tool call (langchain-mcp-adapters 0.3) — nothing to close; the
+  snapshot carries `mcp_servers`, resume re-lists. Dependency `langchain-mcp-adapters>=0.1.0`;
+  deepagents 0.7.41 itself has no MCP facility. The server's calls bypass the platform HTTP
+  client, scope and `ResourceLimiter` by design — declaring the server is the operator's
+  per-server trust decision (SECURITY.md ASI04).
+- **Acceptance criteria:**
+  - [x] the transport follows the URL path; servers are named by position; tools are
+    listed per server in config order; every failing server is named and all are attempted
+    (`test_connection_transport_follows_the_url_path`,
+    `test_connections_are_named_by_position`,
+    `test_tools_are_listed_per_server_in_config_order`,
+    `test_every_failing_server_is_named_and_all_are_attempted`)
+  - [x] the config accepts remote URLs only (`test_config_accepts_remote_urls_only`)
+  - [x] MCP tools are registered as gated destructive tools
+    (`test_session_registers_mcp_tools_as_gated_destructive_tools`); `set_mode` keeps them
+    bound (`test_set_mode_keeps_the_mcp_tools_bound`); resume re-lists the snapshotted
+    servers (`test_resume_lists_the_snapshotted_servers_again`)
+  - [x] an unreachable server is a typed start failure
+    (`test_unreachable_server_is_a_typed_start_failure`); a name clash with a platform tool
+    fails fast (`test_mcp_tool_name_clash_with_a_platform_tool_fails_fast`); no configured
+    server adds nothing (`test_no_configured_server_adds_nothing_to_the_toolset`,
+    `test_no_servers_builds_no_client`)
+  - [x] `L0_ROOTS` names `langchain_mcp_adapters`, pinned against `uv.lock`
+    (`test_l0_roots_cover_every_locked_l0_distribution`)
+
+#### T6.A4 — `--resume` rejects fresh-start overrides
+- **What:** `--resume` combined with `--profile`/`--mode`/`--agents-dir`/`--session-dir`
+  (or a config path / `--goal-file`) is a usage error; only `--model` applies on resume.
+- **Where:** `src/swarmy/cli.py` (`main`), `tests/unit/test_cli_full.py`.
+- **How:** the resumed session is rebuilt from its own `session.yaml`; an override that
+  would be silently dropped is reported instead (exit 2, before any UI); `--model` is
+  carried into the resume path.
+- **Acceptance criteria:**
+  - [x] each fresh-start override next to `--resume` is a usage error, exit 2
+    (`test_fresh_start_overrides_with_resume_are_usage_errors`, parameterized over the
+    four flags)
+  - [x] `--resume` + a config path is a usage error
+    (`test_resume_and_config_are_mutually_exclusive`); `--resume` + `--model` still
+    dispatches (`test_resume_with_model_override_still_dispatches`)
+
+> **Count note (addendum audit, 2026-12-02).** The suites the addendum names postdate the
+> last recorded gate run (the 2026-12-02 note above: 1203 unit / 77 integration).
+> `pytest --collect-only -q` on the working tree: `tests/unit` 1264 collected,
+> `tests/integration` 79 collected (1259 / 79 before the second audit pass added its
+> five regression tests). Per file: `tests/unit/core/test_mcp.py` 16,
+> `tests/unit/core/test_config.py` 12, `tests/unit/modules/test_loader.py` 49,
+> `tests/unit/test_cli_full.py` 30, `tests/unit/tui/test_welcome.py` 19,
+> `tests/unit/test_packaging.py` 5, `tests/unit/test_architecture.py` 24 (including the
+> `L0_ROOTS` tests), `tests/integration/tui/test_welcome.py` 2.
+> **Gate run (2026-12-02, second audit pass, after the user-approved fixes — MCP
+> `tool_name_prefix`, `memory.search_backend` rejecting `vec`, the static scan of
+> `event_models.py`/`result.py`, `mode: fork` + `skills/` fail-fast):** `make check`
+> exit 0 — `lock-check` → `sync` → `lint` (ruff + ty clean) → unit 1264 passed,
+> 92.54 % (≥ 85 %) → integration 79 passed, 71.31 % (≥ 70 %) → smoke (`swarmy 0.1.0`,
+> `--help`).
+
+
 ## 11. Dependencies and execution order
 
 ### 11.1. Phase graph
@@ -1582,7 +1730,10 @@ P1.1 ─▶ P1.2 ─▶ P1.3 ─▶ P1.4 ─▶ P1.5 ──┐
                                                       ▼
         P6.1 ─▶ P6.2 ─▶ P6.3 ─▶ P6.4 ─▶ P6.5   (post-v0.1)
         nudges/ shell   chat    tabs    gate+docs
-        threads
+        threads                                │
+                                               ▼
+        post-M6 addendum (T6.A1–T6.A4, recorded after delivery):
+        goal file · start screen + existing-session dialog · MCP servers · resume guards
 ```
 
 ### 11.2. Key cross-dependencies
@@ -1631,14 +1782,14 @@ P1.1 ─▶ P1.2 ─▶ P1.3 ─▶ P1.4 ─▶ P1.5 ──┐
 
 | # | Risk | Phase | Mitigation |
 |---|---|---|---|
-| R1 | L0 API drift: the middleware hook names (`wrap_tool_call`/post-tool-call) differ from expectations (arch §19.1) | P1.4, P2.3 | cross-check against the 0.7.41 pin sources in T1.4.5/T2.3.2; the typed L0 wrapper is the isolation point; deviations — the §12 defect procedure |
-| R2 | The behavior of `snapshot.interrupts` with multiple parallel `task()` calls is unknown (arch §19.2) | P3.5 | the dedicated T3.5.2 test pins the actual behavior; the FIFO queue isolates the UI from L0 details |
+| R1 | L0 API drift: the middleware hook names (`wrap_tool_call`/post-tool-call) differ from expectations (arch §19 item 1) | P1.4, P2.3 | cross-check against the 0.7.41 pin sources in T1.4.5/T2.3.2; the typed L0 wrapper is the isolation point; deviations — the §12 defect procedure |
+| R2 | The behavior of `snapshot.interrupts` with multiple parallel `task()` calls is unknown (arch §19 item 2) | P3.5 | the dedicated T3.5.2 test pins the actual behavior; the FIFO queue isolates the UI from L0 details |
 | R3 | deepagents/dependencies compatibility with Py3.15 (classifiers up to 3.14) | P1.1 | the T1.1.4 smoke in CI from day one; a divergence is an early signal, before code accumulates |
 | R4 | The single-writer runtime (AD-8) narrows the orchestrator's throughput at step boundaries | P3.2 | measured in T3.5.1; notifications — a coalescing queue; if problems arise — a revision (as in D19: "revisit if target pressure becomes a problem") |
 | R5 | Serialization of the records of three subsystems in one SQLite (AD-6) under a parallel swarm | P3.5 | `busy_timeout` + WAL are already in place; the concurrency integration tests (T3.5.1) as a minimal load run |
 | R6 | The D22 thresholds (unit 85%) slow down early iterations | P1.5 | the threshold activates at the end of M1 (T1.5.6), when the core is already covered; exceptions — only spot ones |
 | R7 | The HITL decision surface in Textual: contention between the UI thread and the swarm's workers | P4.3, P6.3.4 | all the queue logic is tested headless in P3.3; the UI is a thin layer over ApprovalQueue (T4.3.1 → the pinned card, T6.3.4); the busy/settle guard against double submits (F-21) |
-| R8 | Mermaid rendering of trees in the report is limited by the renderers (arch §19.4) | P5.4 | choosing a compatible syntax subset in T5.4.2; text rendering — the fallback |
+| R8 | Mermaid rendering of trees in the report is limited by the renderers (arch §19 item 4) | P5.4 | choosing a compatible syntax subset in T5.4.2; text rendering — the fallback |
 | R9 | Uncertainty about the "verifier" of the demo scenario | P5.3 | resolved by RD-5: repeated delegation of xss-detector + the platform `update_finding_status`; no separate module is introduced |
 | R10 | Operator secrets on Windows: chmod 600 is not applicable | P2.3 | a POSIX test + a documented Windows limitation (T2.3.3); masking is the primary guarantee, permissions are an additional one |
 
@@ -1655,7 +1806,7 @@ From arch §19 — clarified as the phases progress against the deepagents pin (
 | Q3 | Minimum dependency versions (other than the deepagents pin) | P1.1 | T1.1.1, T1.1.4 |
 | Q4 | The mermaid rendering format for report trees | P5.4 | T5.4.2 |
 
-Planning ambiguities resolved by this document: RD-1–RD-9 (§4). If the implementation reveals a new divergence from spec/architecture, it is recorded as a design defect and added to this section.
+Planning ambiguities resolved by this document: RD-1–RD-10 (§4). If the implementation reveals a new divergence from spec/architecture, it is recorded as a design defect and added to this section.
 
 ---
 
@@ -1672,7 +1823,7 @@ Out of scope for v0.1 (spec §1.4, §12.3) — in the order they appear after th
 - **non-HTTP evidence** — `screenshot`/`har`/`grpc_file`: the values are already reserved in `EvidenceKind` without schema migrations (D20);
 - **background delegations** — a delegation outliving the operator's turn (D47): nudges reach a running delegation from v0.1 on, the orchestrator keeps waiting for the `task()` result.
 
-The extension points reserved in v0.1 keep Post-MVP additive: the `EvidenceKind` enum (D20), the `SearchIndex` interface (arch §4.5), `action: review/allow` in the guardrail DSL (v0.1 — only `block`, arch §6.6), the `metadata.include_tools` of skills (arch §8.6), MCP servers via the session config (arch §12.1).
+The extension points reserved in v0.1 keep Post-MVP additive: the `EvidenceKind` enum (D20), the `SearchIndex` interface (arch §4.5), `action: review/allow` in the guardrail DSL (v0.1 — only `block`, arch §6.6), the `metadata.include_tools` of skills (arch §8.6); MCP servers via the session config (arch §12.1) — implemented after v0.1 (D50, spec §7.4; arch §9.1, AD-14).
 
 ---
 
@@ -1686,7 +1837,7 @@ The mapping of the spec §12.3 phases onto the roadmap phases and the tasks that
 | F1 | Core unit tests are green; the unit gate ≥ 85% in CI (D22); a stub module loads | P1.2–P1.5 | T1.5.5 (stub), T1.5.6 (gate) |
 | F2 | Echo app: out-of-scope is blocked, evidence is written, budgets/masking work; the integration gate ≥ 70% | P2.1–P2.4 | T2.4.2 (scenarios), T2.4.3 (gate) |
 | F3 | The "finding → verification" scenario through events; parallel `task()` with global limits; HITL intercepts destructive, the queue works | P3.1–P3.5 | T3.5.3 (scenario), T3.5.1 (parallelism), T3.3.3 (queue, headless; the decision surface — T4.3.1, RD-6) |
-| — (post-v0.1) | M6 console redesign: the nudge path and the chat-centric console (spec D46/D47, arch AD-11/AD-12/AD-13) | P6.1–P6.5 | T6.1.1–T6.5.4 |
+| — (post-v0.1) | M6 console redesign: the nudge path and the chat-centric console (spec D46/D47, arch AD-11/AD-12/AD-13) | P6.1–P6.5 | T6.1.1–T6.5.4; the post-M6 addendum T6.A1–T6.A4 (session start, MCP servers) |
 | F4 | A complete session is driven from the TUI without CLI input | P4.1–P4.4 | T4.3.2 |
 | F5 | Demo session: target → endpoints → XSS candidate → verification → tree node | P5.1–P5.3 | T5.3.2 |
 | F6 | `report.md` is generated from the F5 session | P5.4 | T5.4.3 |
@@ -1703,4 +1854,4 @@ Release acceptance (closed in T5.5.2):
 
 ---
 
-*Sources: [spec.md](spec.md) v0.3-draft · [architecture.md](architecture.md) v0.1-draft. The document is maintained together with the code: a divergence of the implementation from spec/architecture/roadmap is a defect.*
+*Sources: [spec.md](spec.md) v0.6-draft · [architecture.md](architecture.md) v0.1-draft. The document is maintained together with the code: a divergence of the implementation from spec/architecture/roadmap is a defect.*

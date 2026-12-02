@@ -3,7 +3,7 @@
     swarmy <session-config.yaml> [--agents-dir PATH]... [--profile paranoid|normal|yolo]
            [--mode interactive|mission] [--model provider:model] [--session-dir PATH]
            [--goal-file PATH]
-    swarmy --resume <session-dir>
+    swarmy --resume <session-dir> [--model provider:model]
     swarmy --version
 
 Without arguments the start screen opens: the animated logo over the three-item
@@ -17,6 +17,12 @@ The CLI is a thin wrapper (argparse, no CLI framework — P4): it resolves the
 prepares the session folder (operator secrets next to the config file are
 copied into it as ``secrets.yaml`` mode 600) and launches :class:`SwarmyTui`
 — headless mode is out of scope for v0.1. Config problems never open the UI.
+
+``--resume`` rebuilds the session from the folder's own ``session.yaml``
+snapshot (arch §13.1): only ``--model`` is honored there; combining it with a
+config path, ``--goal-file`` or any fresh-start override (``--profile``,
+``--mode``, ``--agents-dir``, ``--session-dir``) is a usage error (exit 2),
+never a silent fallback to the snapshotted values.
 
 The opening goal (arch §3.4): ``--goal-file PATH``, or the convention file
 ``goal.md`` next to the session config, is handed to the console as its
@@ -77,9 +83,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Build the argument parser (arch §3.4)."""
     parser = argparse.ArgumentParser(
         prog="swarmy",
-        description=(
-            "Extensible agent system for authorized web-application penetration testing."
-        ),
+        description=("Extensible agent system for authorized web-application penetration testing."),
     )
     parser.add_argument("--version", action="version", version=f"swarmy {__version__}")
     parser.add_argument(
@@ -127,7 +131,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--resume",
         metavar="SESSION_DIR",
-        help="resume the session folder created by an earlier run (arch §13.1)",
+        help=(
+            "resume the session folder created by an earlier run (arch §13.1); "
+            "the session is rebuilt from its own session.yaml — only --model applies, "
+            "the fresh-start overrides are rejected"
+        ),
     )
     return parser
 
@@ -149,6 +157,30 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 "error: --goal-file cannot be combined with --resume "
                 "(the goal is already in the session journal)",
+                file=sys.stderr,
+            )
+            return 2
+        # The fresh-start overrides have no meaning on the resume path: the
+        # session is rebuilt from its own session.yaml snapshot and only
+        # --model is honored (arch §13.1), so a request like `--profile
+        # paranoid` would be silently dropped — a usage error instead of a
+        # quiet fallback to the snapshotted values.
+        dropped = [
+            flag
+            for flag, value in (
+                ("--profile", args.profile),
+                ("--mode", args.mode),
+                ("--agents-dir", args.agents_dir),
+                ("--session-dir", args.session_dir),
+            )
+            if value
+        ]
+        if dropped:
+            print(
+                "error: --resume cannot be combined with "
+                + ", ".join(dropped)
+                + " (a resumed session is rebuilt from its own session.yaml; "
+                "only --model applies)",
                 file=sys.stderr,
             )
             return 2

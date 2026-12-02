@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Literal, cast
 
 import pytest
 from rich.text import Text
+from tests.helpers.textual import wait_until
 from tests.unit.tui.test_app_harness import make_session, static_text
 from textual.app import App, ComposeResult
 from textual.widgets import DataTable, Static, Tabs
@@ -588,7 +589,17 @@ async def _open_trees(app: SwarmyTui, pilot: Pilot, title: str) -> AttackTree:
     await app.state.refresh()
     app.refresh_panels()
     app.select_tab("panel-trees")
-    await pilot.pause(0.2)
+
+    def the_tab_shows_the_node() -> bool:
+        # the activation renders the stale tab and the switcher shows it, both
+        # synchronously; the forest must carry the node before the cursor parks
+        panel = app.query_one("#panel-trees", TreesPanel)
+        return panel.display and any(
+            branch.data is not None and branch.data[2] == title
+            for branch in walk(panel.tree_widget.root)
+        )
+
+    await wait_until(pilot, the_tab_shows_the_node, what="the Attack Trees tab shows the forest")
     tree = app.query_one("#panel-trees", TreesPanel).tree_widget
     await park(tree, by_title(tree, title))
     await pilot.pause()
@@ -603,7 +614,11 @@ async def test_enter_in_stacked_opens_the_findings_tab_with_the_card(tmp_path: P
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(99, 40)) as pilot:
-            await pilot.pause(0.3)
+
+            def the_stacked_layout_applied() -> bool:
+                return app.state.layout_mode == "narrow"
+
+            await wait_until(pilot, the_stacked_layout_applied, what="the stacked layout applied")
             assert app.state.layout_mode == "narrow"
             tree = await _open_trees(app, pilot, "inject login")
             assert app.state.active_tab == "panel-trees"
@@ -614,11 +629,25 @@ async def test_enter_in_stacked_opens_the_findings_tab_with_the_card(tmp_path: P
             assert app.focused is tree  # the focus stays on the tree, not the chat input
             assert app.query_one("#chat-input", ChatInput).text == ""
             await pilot.press("enter")
-            await pilot.pause(0.5)
+            findings = app.query_one("#panel-findings", FindingsPanel)
+
+            def the_finding_card_opened_on_the_findings_tab() -> bool:
+                # enter posts the card request; the app resolves the finding (async) first
+                return (
+                    app.state.active_tab == "panel-findings"
+                    and findings.selected_finding is not None
+                    and findings.selected_finding.id == finding_id
+                    and "SQLi in /login" in static_text(findings.query_one("#finding-card", Static))
+                )
+
+            await wait_until(
+                pilot,
+                the_finding_card_opened_on_the_findings_tab,
+                what="enter opened the finding card on the Findings tab",
+            )
             assert app.state.active_tab == "panel-findings"
             assert app.query_one("#tabs", Tabs).active == "panel-findings"
             assert app.query_one("#switcher").current == "panel-findings"
-            findings = app.query_one("#panel-findings", FindingsPanel)
             assert findings.selected_finding is not None
             assert findings.selected_finding.id == finding_id
             card = static_text(findings.query_one("#finding-card", Static))
@@ -639,15 +668,32 @@ async def test_enter_in_wide_switches_the_right_block_to_findings(tmp_path: Path
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.3)
+
+            def the_wide_layout_applied() -> bool:
+                return app.state.layout_mode == "wide"
+
+            await wait_until(pilot, the_wide_layout_applied, what="the wide layout applied")
             assert app.state.layout_mode == "wide"
             await _open_trees(app, pilot, "inject login")
             assert app.state.right_tab == "panel-trees"
             await pilot.press("enter")
-            await pilot.pause(0.5)
+            findings = app.query_one("#panel-findings", FindingsPanel)
+
+            def the_finding_card_opened_in_the_right_block() -> bool:
+                return (
+                    app.state.right_tab == "panel-findings"
+                    and findings.selected_finding is not None
+                    and findings.selected_finding.id == finding_id
+                    and "SQLi in /login" in static_text(findings.query_one("#finding-card", Static))
+                )
+
+            await wait_until(
+                pilot,
+                the_finding_card_opened_in_the_right_block,
+                what="enter opened the finding card in the right block",
+            )
             assert app.state.right_tab == "panel-findings"
             assert app.query_one("#switcher").current == "panel-findings"
-            findings = app.query_one("#panel-findings", FindingsPanel)
             assert findings.selected_finding is not None
             assert findings.selected_finding.id == finding_id
             assert "SQLi in /login" in static_text(findings.query_one("#finding-card", Static))
@@ -662,10 +708,17 @@ async def test_enter_on_a_precondition_keeps_the_trees_tab(tmp_path: Path) -> No
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(99, 40)) as pilot:
-            await pilot.pause(0.3)
+
+            def the_stacked_layout_applied() -> bool:
+                return app.state.layout_mode == "narrow"
+
+            await wait_until(pilot, the_stacked_layout_applied, what="the stacked layout applied")
             tree = await _open_trees(app, pilot, "login form reachable")
             await pilot.press("enter")
-            await pilot.pause(0.3)
+            # nothing to wait for: the fold is synchronous and "never switches tabs"
+            # is a negative — the harness idle wait drains the message chain a wrong
+            # switch request would ride, before the assertions below check for it
+            await pilot.pause()
             assert app.state.active_tab == "panel-trees"
             assert app.query_one("#tabs", Tabs).active == "panel-trees"
             assert tree.root.children[0].is_expanded is False  # it folded instead

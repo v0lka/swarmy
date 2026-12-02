@@ -438,7 +438,7 @@ async def test_console_enter_sends_through_the_facade(
     session = await make_session(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         routes = _install(app, monkeypatch)
         await pilot.press("1")
         chat_input = _console_composer(app)
@@ -461,7 +461,7 @@ async def test_console_send_failure_lands_in_the_system_line_and_the_console_liv
     session = await make_session(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
 
         async def boom(_text: str) -> None:
             raise RuntimeError("journal exploded")
@@ -495,7 +495,7 @@ async def test_console_nudge_mode_follows_the_selected_chip_and_routes_to_nudge_
     session = await make_session(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         routes = _install(app, monkeypatch)
         chat_input = _console_composer(app)
         assert not chat_input.nudge_mode  # the orchestrator is selected at start
@@ -532,7 +532,7 @@ async def test_console_nudge_failure_lands_in_the_system_line(
     session = await make_session(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         routes = _install(app, monkeypatch)
 
         async def late(correlation_id: str, text: str) -> None:
@@ -560,7 +560,7 @@ async def test_console_escape_in_nudge_mode_returns_to_the_orchestrator(
     session = await make_session(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         _install(app, monkeypatch)
         chat_input = await _select_running_crawler(app, pilot)
         chat_input.text = "draft kept"
@@ -583,7 +583,7 @@ async def test_console_composer_is_a_quarter_of_the_chat_column(tmp_path: Path) 
     session = await make_session(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         chat_input = _console_composer(app)
         panel = app.query_one("#panel-chat", ChatPanel)
         assert panel.input_widget is chat_input
@@ -599,7 +599,7 @@ async def test_console_disabled_composer_leaves_the_focus_cycle(tmp_path: Path) 
     session = await make_session(tmp_path)
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()
         app.state.feed.extend([_requested("c1", "crawler"), _completed("c1", "crawler")])
         app.refresh_panels()
         app.state.select_agent("crawler", "c1")

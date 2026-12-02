@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 from rich.markup import escape as rich_escape
 from rich.text import Text
+from tests.helpers.textual import wait_until
 from tests.unit.tui.test_app_harness import (
     _session_with_pending_interrupt,
     make_session,
@@ -264,7 +265,7 @@ async def test_badge_follows_the_queue_on_the_real_strip(tmp_path: Path) -> None
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.2)
+            await pilot.pause()
             # The dirty-tab model: only the shown tab's panel is rendered, so
             # the queue is watched on its own tab (what the operator does).
             app.select_tab(APPROVALS_TAB_ID)
@@ -294,7 +295,7 @@ async def test_unchanged_count_leaves_the_tab_label_alone(tmp_path: Path) -> Non
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.2)
+            await pilot.pause()
             tab = approvals_tab(app)
             app.state.approvals = (approval("r1"),)
             app.refresh_panels()
@@ -321,7 +322,9 @@ async def test_enter_in_stacked_activates_chat_and_focuses_the_card(tmp_path: Pa
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(99, 40)) as pilot:
-            await pilot.pause(0.2)
+            await wait_until(
+                pilot, lambda: app.state.layout_mode == "narrow", what="the stacked layout applied"
+            )
             assert app.state.layout_mode == "narrow"
             app.state.approvals = (approval("r1"),)
             app.select_tab(APPROVALS_TAB_ID)
@@ -354,7 +357,7 @@ async def test_enter_focuses_the_approve_button_of_the_real_card(tmp_path: Path)
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(99, 40)) as pilot:
-            await pilot.pause(0.2)
+            await pilot.pause()
             app.state.approvals = (approval("r1"),)
             app.select_tab(APPROVALS_TAB_ID)
             app.refresh_panels()
@@ -376,7 +379,9 @@ async def test_enter_in_wide_keeps_the_right_tab_and_focuses_the_card(tmp_path: 
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.2)
+            await wait_until(
+                pilot, lambda: app.state.layout_mode == "wide", what="the wide layout applied"
+            )
             assert app.state.layout_mode == "wide"
             app.state.approvals = (approval("r1"),)
             app.select_tab(APPROVALS_TAB_ID)
@@ -402,7 +407,7 @@ async def test_enter_without_a_card_lands_on_the_chat_input(tmp_path: Path) -> N
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(99, 40)) as pilot:
-            await pilot.pause(0.2)
+            await pilot.pause()
             app.state.approvals = ()
             app.select_tab(APPROVALS_TAB_ID)
             app.refresh_panels()
@@ -428,7 +433,9 @@ async def test_hidden_card_is_skipped_for_the_chat_input(tmp_path: Path) -> None
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.2)
+            await wait_until(
+                pilot, lambda: app.state.layout_mode == "wide", what="the wide layout applied"
+            )
             assert app.state.layout_mode == "wide"
             app.state.approvals = (approval("r1"),)
             app.select_tab(APPROVALS_TAB_ID)
@@ -448,7 +455,7 @@ async def test_stale_request_is_ignored(tmp_path: Path) -> None:
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(99, 40)) as pilot:
-            await pilot.pause(0.2)
+            await pilot.pause()
             app.state.approvals = (approval("r1"),)
             app.select_tab(APPROVALS_TAB_ID)
             app.refresh_panels()
@@ -465,27 +472,44 @@ async def test_real_gate_raises_the_badge_and_the_decision_clears_it(tmp_path: P
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
-            await pilot.pause(0.2)
+            await pilot.pause()
             app.select_tab(APPROVALS_TAB_ID)  # the gate lands on a shown table (dirty-tab model)
             await pilot.press("1")
             app.query_one("#chat-input", ChatInput).text = "run the gated probe"
             await pilot.press("enter")
             table = app.query_one("#approval-table", DataTable)
-            for _ in range(40):  # the step returns with the interrupt → the queue fills
-                await pilot.pause(0.2)
-                if table.row_count:
-                    break
+            tab = approvals_tab(app)
+
+            def the_queue_shows_the_request() -> bool:
+                # the step returns with the interrupt → the queue fills
+                return table.row_count == 1 and tab.label_text == "Approvals (1)"
+
+            await wait_until(
+                pilot, the_queue_shows_the_request, what="the gated probe queued its approval"
+            )
             assert table.row_count == 1
-            assert approvals_tab(app).label_text == "Approvals (1)"
+            assert tab.label_text == "Approvals (1)"
             request_id = app.state.approvals[0].request_id
+            reader = session.reader
+            assert reader is not None
             await app.view.submit_decision(request_id, "approve")
             await app.state.refresh()
             app.refresh_panels()
-            await pilot.pause()
+
+            async def the_decision_cleared_the_queue() -> bool:
+                # the console's queue is a pulled snapshot: wait for the journal too
+                return (
+                    table.row_count == 0
+                    and tab.label_text == "Approvals"
+                    and [d.payload.decision for d in await reader.by_type("OperatorDecision")]
+                    == ["approve"]
+                )
+
+            await wait_until(
+                pilot, the_decision_cleared_the_queue, what="the decision cleared the queue"
+            )
             assert table.row_count == 0
-            assert approvals_tab(app).label_text == "Approvals"
-            reader = session.reader
-            assert reader is not None
+            assert tab.label_text == "Approvals"
             decisions = await reader.by_type("OperatorDecision")
             assert [decision.payload.decision for decision in decisions] == ["approve"]
     finally:

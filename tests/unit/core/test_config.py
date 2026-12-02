@@ -170,6 +170,12 @@ mystery_section: {}
         with pytest.raises(ConfigError, match="not found"):
             SessionConfig.load(config_path=tmp_path / "nope.yaml")
 
+    def test_vec_search_backend_is_rejected_not_ignored(self, tmp_path: Path) -> None:
+        """``vec`` (phase 2) must not validate and silently run FTS5."""
+        broken = ARCH_EXAMPLE.replace("search_backend: fts5", "search_backend: vec")
+        with _problem(tmp_path, broken) as error:
+            assert any(line.startswith("memory.search_backend:") for line in error.problems)
+
 
 class TestSnapshot:
     """AC: the snapshot matches the applied config and contains no secrets (test)."""

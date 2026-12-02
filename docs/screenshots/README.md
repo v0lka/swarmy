@@ -1,5 +1,13 @@
 # Console screenshots
 
+The captures were taken on 2026-12-01 (the start screen on 2026-12-02), before
+the final tab-label pass of the console redesign: on the images the strip reads
+`Trees` / `Plans` — the current labels are **Attack Trees** / **Plan** — and the
+Findings panel is still titled "Findings & Endpoints" (now "Findings", with
+Endpoints a tab of its own). The layout regimes, the chat column beside the
+tabbed block and the panel contents are those of the current console; the
+section names below follow the current tab names.
+
 ## Layout regimes
 
 The console has two layout regimes
@@ -12,7 +20,13 @@ relayout of the terminal size:
 | `narrow` (stacked) | fewer than 100 columns                    | Everything under a single tab strip that gains a leading **Chat** tab; the active tab fills the body. |
 | `short` (stacked)  | fewer than 24 rows, wide enough otherwise | The same stacked layout as `narrow`.                                                                  |
 
-The file names encode the capture: `<regime>-<width>x<height>-<tab>.svg`.
+The file names encode the capture: `<regime>-<width>x<height>-<tab>.svg`, where
+`<tab>` is the active right-hand tab — `activity`, `findings`, `endpoints`,
+`trees`, `plan`, `approvals`, `session`; `chat-activity` is the default view
+(chat column beside the Activity tab), `help` the `f1` key reference opened
+over the Session tab, `start` the start screen. In the stacked regimes the
+strip leads with the **Chat** tab (the chat column itself); a right-hand tab
+active, the chat column hides and that tab's panel fills the single body cell.
 
 ## Start screen
 
@@ -23,13 +37,13 @@ The file names encode the capture: `<regime>-<width>x<height>-<tab>.svg`.
 
 ## Wide layout — 140 × 40
 
-### Chat + Swarm Activity — the default view
+### Chat + Activity — the default view
 
-[![The wide console: the chat column beside the Swarm Activity tab](wide-140x40-chat-activity.svg)](wide-140x40-chat-activity.svg)
+[![The wide console: the chat column beside the Swarm Activity panel](wide-140x40-chat-activity.svg)](wide-140x40-chat-activity.svg)
 
-### Findings & Endpoints
+### Findings
 
-[![The Findings & Endpoints tab](wide-140x40-findings.svg)](wide-140x40-findings.svg)
+[![The Findings tab](wide-140x40-findings.svg)](wide-140x40-findings.svg)
 
 ### Endpoints
 
@@ -39,13 +53,13 @@ The file names encode the capture: `<regime>-<width>x<height>-<tab>.svg`.
 
 [![The Attack Trees tab](wide-140x40-trees.svg)](wide-140x40-trees.svg)
 
-### Progress & Plans
+### Plan (panel "Progress & Plans")
 
-[![The Progress & Plans tab](wide-140x40-plan.svg)](wide-140x40-plan.svg)
+[![The Plan tab: the Progress & Plans panel](wide-140x40-plan.svg)](wide-140x40-plan.svg)
 
-### HITL Approvals
+### Approvals (panel "HITL Approvals")
 
-[![The HITL Approvals tab](wide-140x40-approvals.svg)](wide-140x40-approvals.svg)
+[![The Approvals tab: the HITL Approvals panel](wide-140x40-approvals.svg)](wide-140x40-approvals.svg)
 
 ### Session
 
@@ -57,16 +71,16 @@ The file names encode the capture: `<regime>-<width>x<height>-<tab>.svg`.
 
 ## Stacked layout — 99 × 40 (`narrow`)
 
-### Swarm Activity
+### Activity
 
 [![The stacked console at 99 × 40: the Swarm Activity panel](stacked-99x40-activity.svg)](stacked-99x40-activity.svg)
 
 ### Session
 
-[![The stacked console at 99 × 40: the Session panel](stacked-99x40-chat.svg)](stacked-99x40-chat.svg)
+[![The stacked console at 99 × 40: the Session panel](stacked-99x40-session.svg)](stacked-99x40-session.svg)
 
 ## Stacked layout — 140 × 23 (`short`)
 
-### Swarm Activity
+### Activity
 
-[![The stacked console at 140 × 23: the Swarm Activity panel](short-140x23-chat.svg)](short-140x23-chat.svg)
+[![The stacked console at 140 × 23: the Swarm Activity panel](short-140x23-activity.svg)](short-140x23-activity.svg)

@@ -25,8 +25,8 @@ demo-session/
 .DS_Store
 tmp
 
-# Demo run artifacts (demos/<name>): session data and the run log are not
-# committed; the archived reports under reports/ are kept.
+# Demo run artifacts (demos/<name>): session data, the run log and the
+# archived reports under reports/ are not committed (regenerated per run).
 demos/*/session/
 demos/*/run.log
-demoes/*/reports/
+demos/*/reports/

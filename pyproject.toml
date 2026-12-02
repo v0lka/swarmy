@@ -21,6 +21,9 @@ dependencies = [
     "aiosqlite>=0.20",
     "langgraph-checkpoint-sqlite>=2.0.4",
     "pyyaml>=6.0",  # guardrails.yaml DSL + AGENT.md frontmatter parsing (arch §6.6, §8.2)
+    # D50: MCP servers from the session config (streamable-HTTP/SSE URLs) — the
+    # adapter loads their tools into the orchestrator toolset (arch §9.1, AD-14).
+    "langchain-mcp-adapters>=0.1.0",
 ]
 
 [project.scripts]

@@ -175,7 +175,9 @@ _OS_SPAWN_ATTRS: Final[frozenset[str]] = frozenset({"system", "popen"})
 #: shape and ``from asyncio import open_connection`` are forbidden.
 _ASYNCIO_STREAM_ATTRS: Final[frozenset[str]] = frozenset({"open_connection", "start_server"})
 
-#: Files inside ``tools/`` that are not tool modules.
+#: Files inside ``tools/`` that are not tool modules — skipped by tool
+#: discovery only; the loader imports them in-process, so the static
+#: forbidden-import/call scan still covers them (``_scan_non_tool_file``).
 _SKIP_TOOL_FILES: Final[frozenset[str]] = frozenset({"__init__.py", "event_models.py", "result.py"})
 
 _MODULE_COUNTER = itertools.count()
@@ -584,6 +586,24 @@ def _static_scan_problems(tree: ast.Module, path: Path, source: str) -> list[Loa
         *_forbidden_import_problems(tree, path, source),
         *_forbidden_call_problems(tree, path, source),
     ]
+
+
+def _scan_non_tool_file(py_file: Path, source: str) -> list[LoadProblem]:
+    """The static scan of a non-tool ``tools/*.py`` file (``_SKIP_TOOL_FILES``).
+
+    ``event_models.py`` and ``result.py`` are imported in-process by the
+    loader exactly like tool modules, so the forbidden-import and raw-egress
+    call-shape rules apply to them too (arch §8.5, SECURITY.md ASI05); a
+    file that cannot be parsed is a collected problem, never a raw exception
+    escaping the aggregation.
+    """
+    try:
+        tree = ast.parse(read_utf8(py_file), filename=str(py_file))
+    except Utf8Error as exc:
+        return [LoadProblem(source, str(exc))]
+    except SyntaxError as exc:
+        return [LoadProblem(source, f"{py_file.name}: invalid syntax: {exc}")]
+    return _static_scan_problems(tree, py_file, source)
 
 
 def scan_skill_scripts(skills_root: Path, source: str) -> list[LoadProblem]:
@@ -1060,7 +1080,15 @@ class ModuleLoader:
         if not tools_dir.is_dir():
             return tools  # tools/ is optional (arch §8.1)
         for py_file in sorted(tools_dir.iterdir()):
-            if py_file.suffix != ".py" or py_file.name in _SKIP_TOOL_FILES:
+            if py_file.suffix != ".py":
+                continue
+            if py_file.name in _SKIP_TOOL_FILES:
+                # Not a tool module — but ``event_models.py``/``result.py``
+                # are imported in-process by the loader (arch §8.4/§8.3), so
+                # the forbidden-import/call scan covers them like every other
+                # ``tools/*.py`` file (arch §8.5, ASI05); only tool discovery
+                # skips them.
+                problems.extend(_scan_non_tool_file(py_file, source))
                 continue
             unique_name = _unique_module_name(tools_dir.parent.name, py_file.stem)
             module, problem = _import_python_file(py_file, unique_name)
@@ -1154,10 +1182,23 @@ class ModuleLoader:
         :func:`module_skills_route` of the composite backend, so the manifest
         name has to be a valid single path segment; anything else is a
         collected problem (fail-fast) rather than an L0 source that would
-        silently resolve to nothing.
+        silently resolve to nothing. A ``mode: fork`` module cannot carry
+        ``skills/`` at all: L0 replaces a fork's own skills with the
+        orchestrator's (deepagents forbids own skills under ``fork``), so the
+        directory would be a silent no-op — a collected problem instead
+        (arch §16: no silent no-ops).
         """
         if not (module_dir / "skills").is_dir():
             return
+        if manifest.mode == "fork":
+            problems.append(
+                LoadProblem(
+                    source,
+                    "mode: fork cannot carry skills/ — a fork inherits the orchestrator's "
+                    "skills and L0 forbids own skills under mode=fork (arch §8.6); "
+                    "remove the directory or use mode: isolated",
+                )
+            )
         problem = skills_route_name_problem(manifest.name)
         if problem is not None:
             problems.append(LoadProblem(source, problem))

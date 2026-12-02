@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from tests.helpers.fake_models import final_reply, task_call, tool_reply
+from tests.helpers.textual import wait_until
 from tests.unit.tui.test_app_harness import (
     make_session,
     static_text,
@@ -731,18 +732,21 @@ async def test_console_task_row_enter_switches_the_chip(tmp_path: Path) -> None:
     )
     app = SwarmyTui(session)
     async with app.run_test(size=(120, 44)) as pilot:
-        await pilot.pause(0.3)
+        await pilot.pause()  # the harness idle wait, never a timed sleep (arch §15.1)
         app.query_one("#chat-input", ChatInput).focus()
         app.query_one("#chat-input", ChatInput).text = "go"
         await pilot.press("enter")
-        for _ in range(40):
-            await pilot.pause(0.2)
-            if any(
-                entry.call is not None and entry.call.is_task
-                for entry in app.query_one("#chat-log", Transcript).entries
-            ):
-                break
         transcript = app.query_one("#chat-log", Transcript)
+
+        def the_delegation_completed() -> bool:
+            # the task row turns ✓ on TaskCompleted; the orchestrator's final reply
+            # renders after it — the cursor walk below needs both on screen
+            return any(
+                entry.call is not None and entry.call.is_task and entry.call.status == "ok"
+                for entry in transcript.entries
+            ) and "done" in transcript_widget_text(transcript)
+
+        await wait_until(pilot, the_delegation_completed, what="the facmod delegation completed")
         task_entries = [
             entry for entry in transcript.entries if entry.call is not None and entry.call.is_task
         ]
@@ -760,7 +764,22 @@ async def test_console_task_row_enter_switches_the_chip(tmp_path: Path) -> None:
         transcript = app.query_one("#chat-log", Transcript)
         assert transcript.cursor_seq == task_entries[0].seq
         await pilot.press("enter")
-        await pilot.pause(0.5)
+
+        def the_subagent_thread_loaded() -> bool:
+            # Enter selects the delegation at once, but its thread is re-read by the
+            # session worker (an async journal read) and repainted after that: the
+            # chip, the thread cache and the rendered rows must all have switched
+            return (
+                app.state.selected_agent == "facmod"
+                and app.state.thread_agent == "facmod"
+                and "facmod done" in transcript_widget_text(transcript)
+                and "session_info" in transcript_widget_text(transcript)
+                and app.query_one("#panel-chat").border_title is not None
+            )
+
+        await wait_until(
+            pilot, the_subagent_thread_loaded, what="Enter inspected the facmod thread"
+        )
         assert app.state.selected_agent == "facmod"
         assert app.state.thread_agent == "facmod"
         subagent_text = transcript_widget_text(transcript)

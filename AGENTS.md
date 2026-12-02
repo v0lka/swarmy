@@ -6,12 +6,12 @@ Instructions for AI coding agents working in this repository. Follow them togeth
 
 **swarmy** is an extensible agent system for authorized web-application penetration testing. A swarm of functional subagents under an orchestrator deep-agent explores the target, finds weaknesses, and links them into attack trees; a human operator observes in a Textual TUI and steers via HITL gates. The primary use of this codebase is **writing specialized subagent modules** (recon, vulnerability detectors, attack-tree builders).
 
-- Package and CLI name: `swarmy` (repository: `swarmy2`; future PyPI distribution name: `swarmy-cli`). License: MIT. v0.1 is installed from git, not published to PyPI.
-- Stack: Python `>=3.11,<4.0` with runtime target **3.15** (CI smoke-tests 3.15 even though deepagents classifiers only declare ≤3.14), Pydantic v2, httpx, textual, rich, jinja2, aiosqlite, langgraph-checkpoint-sqlite, pyyaml — all on top of the **deepagents** harness (LangChain + LangGraph) as the L0 layer.
+- Package and CLI name: `swarmy` (repository: github.com/v0lka/swarmy; future PyPI distribution name: `swarmy-cli`). License: MIT. v0.1 is installed from git, not published to PyPI.
+- Stack: Python `>=3.11,<4.0` with runtime target **3.15** (CI smoke-tests 3.15 even though deepagents classifiers only declare ≤3.14), Pydantic v2, httpx, textual, rich, jinja2, aiosqlite, langgraph-checkpoint-sqlite, pyyaml, langchain-mcp-adapters (D50: loads the configured remote MCP servers' tools into the orchestrator toolset) — all on top of the **deepagents** harness (LangChain + LangGraph) as the L0 layer.
 
 ## Current status: v0.1 implemented
 
-The repository contains the implemented v0.1 codebase, not only design documents: `pyproject.toml` (package `swarmy` 0.1.0), `src/swarmy/` (`core`, `events`, `memory`, `tools`, `guardrails`, `modules`, `report`, `tui`, `cli`), `tests/` (`unit` + `integration`), the built-in modules under `agents/`, the orchestrator skills container under `skills/`, demo material under `demos/` and launchers under `scripts/run/`. In `docs/development/roadmap.md` all 257 task acceptance criteria across milestones M1–M5 (phases F0–F6) are checked, and the post-v0.1 milestone M6 "Console redesign" (spec D46/D47, arch AD-11/AD-12/AD-13 is recorded with its verification state — use the roadmap for traceability of the existing implementation, not as a bootstrap list. The design documents remain canonical (see below); the operator-facing guide is `docs/userguide.md` (Russian translation: `docs/userguide-ru.md`).
+The repository contains the implemented v0.1 codebase, not only design documents: `pyproject.toml` (package `swarmy` 0.1.0), `src/swarmy/` (`core`, `events`, `memory`, `tools`, `guardrails`, `modules`, `report`, `tui`, `cli`), `tests/` (`unit` + `integration`), the built-in modules under `agents/`, the orchestrator skills container under `skills/`, demo material under `demos/` and launchers under `scripts/run/`. In `docs/development/roadmap.md` all 257 acceptance boxes of milestones M1–M5 (phases F0–F6) and the §15 release checklist are checked — 228 task acceptance criteria, 22 milestone-DoD items and 7 release items — and the post-v0.1 milestone M6 "Console redesign" (spec D46/D47, arch AD-11/AD-12/AD-13) is recorded with its verification state: 69 checked boxes (63 task ACs across its 24 tasks — the 20 of P6.1–P6.5 plus the T6.A1–T6.A4 addendum — and 6 DoD items). The post-M6 work extending it — the D41 goal file, the D48 start screen, the D49 existing-session dialog and the D50 MCP servers — is recorded in the roadmap's §10 addendum. Use the roadmap for traceability of the existing implementation, not as a bootstrap list. The design documents remain canonical (see below); the operator-facing guide is `docs/userguide.md` (Russian translation: `docs/userguide-ru.md`).
 
 ## Design documents are canonical
 
@@ -41,14 +41,18 @@ All environment management goes through **uv** (uv + lock file; the Makefile nev
 | Command | Purpose |
 |---|---|
 | `make sync` | create `.venv`, install project (editable) + dev group from `uv.lock` |
+| `make install` | alias of `make sync` — the pip-equivalent `pip install -e .` + dev group (F0 criterion) |
 | `make check` | **full gate, CI parity**: `lock-check` → `sync` → `lint` → `test` → `smoke`; runs strictly in this order (`.NOTPARALLEL`) |
 | `make lint` | ruff strict (`src` + `tests` + `agents`) + strict type check |
+| `make lint-ruff` | the ruff half of `make lint` alone: `ruff check` on `src` + `tests` + `agents` |
 | `make typecheck` | `ty check src` (default) or `make typecheck TYPECHECKER=mypy` |
 | `make format` | `ruff format` (auto-format). `make lint-format` is advisory only — not a gate |
 | `make test` | unit + integration suites, each with its own coverage gate |
+| `make test-unit` | the unit suite alone with the ≥ 85 % coverage gate (`UNIT_COVERAGE`) |
+| `make test-integration` | the integration suite alone with the ≥ 70 % coverage gate (`INTEGRATION_COVERAGE`) |
 | `make test-fast` | all tests without gates (advisory) |
 | `make smoke` / `make smoke-py315` | `swarmy --version` + `--help` / isolated run on Python 3.15 |
-| `make run [CONFIG=session.yaml] [ARGS="--profile normal --mode mission"]` | run a session; without `CONFIG` the CLI opens the start screen (config picker). Both run targets add the optional `demo` dependency group (the DeepSeek provider of `demos/`, the same `uv run --group demo` as `scripts/run/`); `RUN_GROUPS=` opts out. `make run-debug` adds `python -X dev` + `PYTHONBREAKPOINT` (disable with `BREAKPOINT=0`) |
+| `make run [CONFIG=session.yaml] [ARGS="--profile normal --mode interactive"]` | run a session; without `CONFIG` the CLI opens the start screen (config picker). Both run targets add the optional `demo` dependency group (the DeepSeek provider of `demos/`, the same `uv run --group demo` as `scripts/run/`); `RUN_GROUPS=` opts out. `make run-debug` adds `python -X dev` + `PYTHONBREAKPOINT` (disable with `BREAKPOINT=0`) |
 | `make build` | sdist + wheel into `dist/` |
 | `make lock` / `make lock-check` | refresh / verify `uv.lock` after editing `pyproject.toml` |
 | `make upgrade-deepagents` | procedure: changelog review → bump lock → full `make check` |
@@ -75,7 +79,7 @@ Overridable variables: `TYPECHECKER=ty|mypy`, `UNIT_COVERAGE=85`, `INTEGRATION_C
 
 Three layers, dependencies point downward:
 
-- **L0 harness** — deepagents `>=0.7.41,<0.8`. **Never fork or patch it**. Use only documented extension points (`create_deep_agent`, `subagents`, `middleware`, `interrupt_on`, `checkpointer`, `response_format`, `skills`, MCP); private APIs are off-limits.
+- **L0 harness** — deepagents `>=0.7.41,<0.8`. **Never fork or patch it**. Use only documented extension points (`create_deep_agent`, `subagents`, `middleware`, `interrupt_on`, `checkpointer`, `response_format`, `skills`, and the `tools=` parameter — which carries the D50 MCP tools loaded through `langchain-mcp-adapters` in `core/mcp.py`; deepagents 0.7.41 itself has no MCP facility); private APIs are off-limits.
 - **L1 domain core** — `src/swarmy/{core,events,memory,tools,guardrails,modules,report}`; the built-in subagent modules live in the repository-root `agents/` directory and ship inside the wheel as `swarmy/agents` (hatch `force-include` in `pyproject.toml`, pinned by `tests/unit/test_packaging.py`).
 - **L2 interface** — `swarmy.tui` + `swarmy.cli`; depends only on L1, never on L0 directly.
 
@@ -87,6 +91,8 @@ Import rules (architecture tests enforce them continuously from the first packag
 - Migrations for the single `memory.sqlite` (domain + `events` + FTS) live in one list in `memory/schema.py`.
 
 ## Hard invariants (violations are defects)
+
+The canonical numbered list is architecture.md §16 — 12 items (it adds the import rules, the read-only skills backend and the nudge path); the nine below are the operative subset every change must respect.
 
 1. Every network call to the target goes through `SwarmyHttpClient` **after** `GuardrailPipeline` approval (checked pre-connect).
 2. Every event is appended to the journal **before** fan-out to subscribers; the journal is append-only.
@@ -104,14 +110,14 @@ Never do: raw `urllib`/`socket`/`requests` in module tools; direct module access
 
 Built-in reference modules live in `agents/<name>/` at the repository root (shipped inside the package as `swarmy/agents`); user modules live in any directory passed via `--agents-dir` or the config `agents_dirs`:
 
-- `AGENT.md` — required: YAML frontmatter (`name`, `description`; optional `model`, `mode: isolated|fork`, `interrupt_on` (add-only gates), `events`, `guardrails`, `result` = `"<module>/tools/result.py:ClassName"` → `response_format`) + system prompt as the body. Frontmatter maps onto the deepagents `SubAgent` dict.
+- `AGENT.md` — required: YAML frontmatter (`name`, `description`; optional `model`, `mode: isolated|fork`, `interrupt_on` (add-only gates), `events`, `guardrails`, `result` = `"<module>/tools/result.py:ClassName"` → `response_format`) + system prompt as the body; unknown keys are rejected (`extra="forbid"`), `description` is normalized and capped at 400 chars (arch §8.2). Frontmatter maps onto the deepagents `SubAgent` dict.
 - `tools/` — optional Python tools: fully typed arguments/results, LLM-facing docstrings. Reserved platform prefixes (`memory_`, `event_`, `session_`) are forbidden in custom tool names; collisions fail-fast at session start.
-- `skills/` — optional, following the agentskills.io spec (`SKILL.md` + `scripts/`, `references/`, `assets/`). It reaches the subagent's L0 `SkillsMiddleware` through the read-only composite route `/module-skills/<module-name>/` (arch §8.6, AD-10 — never as a disk path, which the default `StateBackend` cannot read); a module carrying `skills/` must therefore have a path-segment `name` (`^[A-Za-z0-9][A-Za-z0-9_-]*$`).
-- `guardrails.yaml` — optional module rules; declarative predicates only (`any_param_matches`, `url_matches`, `header_matches`, `body_size_above`, `tool_in`).
+- `skills/` — optional, following the agentskills.io spec (`SKILL.md` + `scripts/`, `references/`, `assets/`). It reaches the subagent's L0 `SkillsMiddleware` through the read-only composite route `/module-skills/<module-name>/` (arch §8.6, AD-10 — never as a disk path, which the default `StateBackend` cannot read); a module carrying `skills/` must therefore have a path-segment `name` (`^[A-Za-z0-9][A-Za-z0-9_-]*$`), and a `mode: fork` module cannot carry `skills/` at all (fail-fast — a fork inherits the orchestrator's skills).
+- `guardrails.yaml` — optional module rules; declarative only: `tool_classes` (module tool → risk class, arch §6.6/AD-7) and predicates (`any_param_matches`, `url_matches`, `header_matches`, `body_size_above`, `tool_in`).
 
 **Orchestrator skills** are a separate container: the repository-root `skills/<skill-name>/` directory (`SKILL.md` + optional `scripts/`, `references/`, `assets/`, shipped as `swarmy/skills`). Every skill in it is loaded automatically into the orchestrator context at session start (`src/swarmy/core/skills.py`, arch §8.6): validated fail-fast (one `SkillsError` with every problem), mounted read-only under the `/skills/` route (the same composite backend carries the `/module-skills/<name>/` module routes), inherited by `mode: fork` subagents. See `skills/README.md`.
 
-The built-in `crawler` and `xss-detector` modules are the reference implementations of this contract — follow their structure.
+The built-in `crawler` and `xss-detector` modules are the reference implementations of this contract — follow their structure. The repository-local scaffold skill `.agents/skills/create-swarmy-agent/` (`SKILL.md` + `references/` + `scripts/check_module.py`) scaffolds a new module from a plain-language description; its `check_module.py` loads a module directory through the real `ModuleLoader` as a dry run (`agents/README.md`).
 
 The platform also provides a virtual `generalist` subagent (`src/swarmy/modules/generalist.py`, **not** a module in `agents/`): it is always in the roster and is the orchestrator's prescribed fallback when no loaded module's declared specialization covers a task. A specialist is never retasked outside its declared scope — `xss-detector` stays XSS-only, other classes go to `generalist` (arch §8.8).
 
@@ -122,6 +128,7 @@ The platform also provides a virtual `generalist` subagent (`src/swarmy/modules/
 - **HITL**: `interrupt_on` + SQLite checkpointer make interruptions persistent/resumable. Strictness profiles gate tool risk classes: `paranoid` = gate everything except `passive`; `normal` (default) = gate `verify` + `destructive`; `yolo` = gate only `destructive`. Parallel delegations produce a visible FIFO approval queue — the head on the card pinned in the chat column, the whole queue on the Approvals tab; decisions: approve / reject / edit (no modal screen; the console's modals are the `f1` key reference and the read-only evidence viewer of the Findings tab, `v`). Orchestrator autonomy modes `interactive` (default) and `mission` are switchable at runtime through the `Session.set_mode` seam (no TUI/chat command in v0.1).
 - **Nudges**: the operator steers a **running** delegation from the chat (select a delegation chip → nudge mode): `Session.nudge_subagent` journals `SubagentNudged` first, puts the projected text into the in-memory `NudgeInbox`, and `NudgeMiddleware` (the L0 `abefore_model` hook on every subagent) injects it before the subagent's next model call; the orchestrator is notified, undelivered nudges lead the `task()` result (the §6.8 budgets cut the tail); no `nudge_subagent` tool (arch §9.4, AD-12).
 - **Scope**: hard allowlist in `ScopeRegistry`, checked before any network call; out-of-scope attempts raise `GuardrailBlocked`; scope changes only via operator decision → `ScopeChanged`.
+- **MCP servers** (D50, arch §9.1/AD-14): `mcp_servers` lists remote http(s) MCP server URLs (streamable HTTP by default, SSE when the path ends in `/sse`; stdio is not configurable). Their tools join the **orchestrator** toolset only, as `destructive`-class platform tools named `mcp-<n>_<tool>` (positional server prefix) and gated by every profile; an unreachable server is a fail-fast start; MCP servers reach the network on their own — they bypass `SwarmyHttpClient`, scope and `ResourceLimiter` by design (the operator's per-server trust decision).
 - **TUI**: a chat-centric Textual console — the chat column (the inspected agent's full context window, agent chips, the composer, the pinned HITL card) beside seven tabs: Activity, Findings, Endpoints, Attack Trees, Plan, Approvals, Session (`1`–`8`, `ctrl+←`/`→`, `ctrl+t` for the chips, `f1` for the key reference); two layout regimes switched by a CSS relayout (`wide` ≥ 100×24 / stacked), the netprobe palette in `tui/theme.py` + `styles.tcss` (arch §10, AD-11). Headless mode is out of scope for the v0.1 CLI (the demo launchers in `scripts/run/` include a separate headless driver, `headless_run.py`, used only for `demos/` scenarios).
 
 ## Security rules

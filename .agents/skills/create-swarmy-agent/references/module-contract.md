@@ -83,7 +83,8 @@ never put secrets in the prompt. English only.
 
 A tool is a **public function defined in the file**. Names starting with `_`
 and callables imported from elsewhere are not tools. `__init__.py`,
-`event_models.py` and `result.py` are never scanned as tools.
+`event_models.py` and `result.py` are never scanned as tools (the forbidden-import
+scan still covers them — the loader imports `event_models.py`/`result.py` in-process).
 
 | Rule | Loader check |
 |---|---|

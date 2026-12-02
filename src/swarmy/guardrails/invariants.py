@@ -6,20 +6,22 @@ any of them denies the operation (spec §8.2, D11). Rule ids are prefixed
 ``invariant:`` (the ``GuardrailBlockedPayload.rule_id`` convention, arch
 §5.1).
 
-v0.1 carries one active invariant — ``invariant:platform-http`` (every
-network call goes through the platform HTTP client, arch §6.5) — plus four
-*placeholder slots* for the checks that arrive with the execution perimeter
-in P2.1 (T2.1.3): scope, resource limits, timeout and out-of-scope-target.
-Each slot is an injectable check callable (so T2.1.3 plugs real checks in
-without touching the pipeline); until injected the slots are inert and
-always allow.
+v0.1 carries the full five-rule set (arch §6.5): ``invariant:platform-http``
+(every network call goes through the platform HTTP client) plus the four
+execution-perimeter checks of T2.1.3 — scope, resource limits, timeout and
+out-of-scope-target. Each perimeter check is an injectable callable that the
+engine wiring plugs in through :func:`session_invariants`
+(:func:`scope_invariant_check`, :func:`limits_invariant_check`,
+:func:`timeout_invariant_check`, :func:`out_of_scope_target_invariant_check`);
+the bare :func:`default_invariants` set keeps the four slots inert (always
+allow) so tests and M1 code paths are unchanged. Two more layer-1 rule ids
+live outside this module: ``invariant:budget`` (the spent session request
+budget, ``tools/limits.py``) and ``invariant:args-scan-size-cap`` (the
+argument-tree scan cap of ``guardrails/pipeline.py``).
 
 Evaluation happens from the tool name + arguments alone, before any network
 activity can start (arch §6.5): the checks are pure, synchronous functions.
-T2.1.3 adds the *factories* that plug the real scope/limits checks into the
-slots (:func:`scope_invariant_check`, :func:`limits_invariant_check`,
-:func:`timeout_invariant_check`, :func:`out_of_scope_target_invariant_check`,
-and the wiring one-stop :func:`session_invariants`); the bare
+The engine builds the real set with :func:`session_invariants`; the bare
 ``default_invariants()`` set stays inert so tests and M1 code paths are
 unchanged.
 """

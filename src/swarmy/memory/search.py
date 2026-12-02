@@ -4,8 +4,9 @@
 (``MemoryStore.search``, later the ``memory_search`` tool). The v0.1
 implementation is ``Fts5SearchIndex`` over the four ``fts_*`` virtual tables
 of arch §4.3; a future ``VecSearchIndex`` (sqlite-vec, phase 2) can implement
-the same protocol - the config key ``memory.search_backend`` selects the
-backend (§12.1), the abstraction is in place without two implementations (P4).
+the same protocol - the config key ``memory.search_backend`` (§12.1) is the
+seam reserved for it (v0.1 accepts ``fts5`` alone and rejects anything else
+fail-fast), the abstraction is in place without two implementations (P4).
 
 Row synchronization of the FTS tables is trigger-driven (``schema.py``);
 ``index_up`` exists only for manual re-indexing/repair of one document.

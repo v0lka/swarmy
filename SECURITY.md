@@ -61,9 +61,9 @@ Sensitivity rationale: everything that can unlock the *target* (credentials, fin
 - **The target under test (adversarial content source)** — the defining actor. A compromised, malicious, or simply hostile web application crafts pages, headers, and API responses to hijack the swarm (prompt injection), exhaust it, or exfiltrate operator secrets. It may also rebind DNS (CWE-350) or issue redirects to drag the swarm out of scope.
 - **Malicious or careless module author** — publishes a third-party subagent module (tools, prompts, guardrails, skills) whose code executes on the operator machine in-process (ASI04/ASI05), or whose prompt steers the swarm badly.
 - **Prompt-injection adversary (ASI01/ASI06)** — plants hostile instructions in any content the swarm reads: target responses, stored facts/findings, a module description, even marker strings crafted to close the untrusted block (D24).
-- **Malicious MCP server / tool provider** — an external tool server whose schemas or descriptions are forged (ASI04). Note: the `mcp_servers` config key is declared but **not wired into the engine in v0.1** — this actor becomes live the moment MCP integration is switched on.
+- **Malicious MCP server / tool provider** — a remote tool server configured in `session.yaml` (`mcp_servers`, D50) whose schemas or descriptions are forged, or which misbehaves on its own network path (ASI04). Live: every configured server is listed and its tools bound to the orchestrator toolset at session start; the D50 controls are the fail-fast URL validation, the HITL gate on every call, and tool schemas/descriptions projected as untrusted server input.
 - **Local opportunist / other local user** — reads a session folder on a shared or compromised workstation: raw evidence, `memory.sqlite`, `report.md`, provider keys in the process environment.
-- **Compromised supply chain** — malicious PyPI package (deepagents + its LangChain/LangGraph transitive tree: 70 runtime packages, 98 with dev tooling), hijacked GitHub Action, typosquatted module dependency.
+- **Compromised supply chain** — malicious PyPI package (deepagents + its LangChain/LangGraph transitive tree, plus the `langchain-mcp-adapters`/`mcp` stack: 86 runtime packages, 108 with dev tooling, 114 locked in total — the root package excluded), hijacked GitHub Action, typosquatted module dependency.
 - **LLM provider** — third-party inference service that receives sanitized (but sensitive) session context; trusted with availability and confidentiality only up to its contract.
 - **The over-trusting operator (ASI09)** — approves a confident agent's request without reading the raw intent; the human is part of the attack surface.
 - **Careless operator error** — points the swarm at an unauthorized target; the tool has no authorization gate by design (D15) and relies on the operator's legal authorization.
@@ -75,11 +75,11 @@ Everything below is an actual v0.1 entry point, verified against the source tree
 - **CLI arguments and session config** — `swarmy.cli` parses the positional `config` plus `--agents-dir`, `--profile`, `--mode`, `--model`, `--session-dir`, `--goal-file`, `--resume`; resolution is CLI → file → defaults, fail-fast. `secrets.yaml` is mode 0600 (POSIX enforcement; documented Windows no-op).
 - **Module loading** — `--agents-dir` directories and built-in `agents/` (shipped as `swarmy/agents`): `AGENT.md` frontmatter + system prompt, `tools/*.py` **imported and executed in-process** via `importlib.util.spec_from_file_location`, `guardrails.yaml`, optional `skills/` (SKILL.md + scripts, mounted read-only under `/module-skills/<name>/`).
 - **Orchestrator skills container** — repository-root `skills/` (shipped as `swarmy/skills`): every `SKILL.md` is loaded into the orchestrator context at session start, validated fail-fast, mounted read-only under `/skills/`.
-- **MCP servers (reserved)** — `SessionConfig.mcp_servers` is a validated, snapshotted config key that v0.1 does **not** consume: no code passes it to the L0 engine, so no MCP server is loaded today. The L0 harness supports MCP; the moment the key is wired, every rule in the ASI04 section applies to it and it becomes a new trust boundary requiring its own design decision.
+- **MCP servers (D50, remote)** — `SessionConfig.mcp_servers` lists remote `http(s)` MCP server URLs (a path ending in `/sse` selects SSE, otherwise streamable HTTP; stdio is not configurable). Every configured server is listed fail-fast before the first LLM call (`core/mcp.py`); its tools join the **orchestrator** toolset only, as platform-owned `destructive`-class tools gated under every profile including `yolo`, named by positional server prefix (`mcp-1_fetch`); arguments and results pass the guardrail pipeline and the projector like any tool. Each call opens a fresh MCP session (no persistent connection). An MCP server reaches the network on its own: its calls bypass `SwarmyHttpClient`, `ScopeRegistry` and `ResourceLimiter` **by design** — declaring the server is the operator's explicit per-server trust decision, and the control is the HITL gate on every call (ASI04).
 - **Platform HTTP tools** — `http_get` / `http_post` / `http_put` / `http_delete`: the **only** sanctioned egress to the target; each call (and every manual redirect hop) passes the guardrail pipeline, scope check (allowlist + out-of-scope marks + DNS-rebinding pin), and resource limits *before* the first byte is sent.
 - **LLM provider APIs** — orchestrator, subagents, and the LLM judge all send model context (sanitized projections) to third-party inference endpoints.
 - **Event bus / journal / memory** — in-process `emit_event` fan-out, INSERT-only journal, `memory.sqlite` (domain tables + FTS5 + checkpoints); the resume path replays the journal tail and the persistent judge-gate ledger.
-- **HITL approval queue + TUI** — the Approvals panel renders raw tool intents for approve/reject/edit; TUI panels render target-derived and agent-derived text (markers shown as visible chrome, never silently blended).
+- **HITL approval queue + TUI** — the pinned HITL card in the chat column renders the raw tool intents for approve/reject/edit (the Approvals tab is the read-only queue overview); TUI panels render target-derived and agent-derived text (markers shown as visible chrome, never silently blended).
 - **Report generator** — deterministic jinja2 render (`autoescape=False`, markdown output, view-model escaping) of memory contents into `report.md`; no LLM, no network.
 - **CI pipeline** — GitHub Actions across a 4-platform matrix (least-privilege `contents: read`); third-party actions (`actions/checkout@v4`, `astral-sh/setup-uv@v6`) and the PyPI dependency graph.
 - **PyPI / git supply chain** — runtime dependencies incl. `deepagents>=0.7.41,<0.8` and its LangChain/LangGraph transitive tree, pinned hash-verified in `uv.lock`.
@@ -104,8 +104,8 @@ Everything below is an actual v0.1 entry point, verified against the source tree
 │ SwarmyHttpClient │  │ model + judge    │  │ (code = trust      │
 │ scope+limits+    │  │ third parties    │  │  decision, ASI04)  │
 │ host-pin         │  └──────────────────┘  └──────┬─────────────┘
-└───┬──────────────┘                              │ MCP (reserved,
-┌───▼──────────────────────────────────────────────▼─ unwired in v0.1)
+└───┬──────────────┘                              │ MCP (D50, remote
+┌───▼──────────────────────────────────────────────▼─ servers, gated/call)
 │ Session folder (raw persistence, D21)            │
 │ session.yaml · secrets.yaml (0600) · memory.sqlite · evidence/ │
 └──────────────────────────────────────────────────────────────┘
@@ -120,6 +120,7 @@ The boundaries that matter:
 5. **Raw persistence vs. sanitized context (D21):** session files and memory stay raw for pentester verification; only the model-bound projection is sanitized. Anything entering **any** LLM context goes through `ContextProjector` (arch invariant 4).
 6. **Agent intent vs. operator decision (ASI09):** agents propose, the approval queue disposes; a deny from any guardrail layer is overridden only by an `OperatorDecision` (arch invariant 5).
 7. **CI/CD boundary:** build-time trust in GitHub Actions and the PyPI graph.
+8. **MCP server boundary (D50):** a configured remote MCP server is a third-party tool provider the operator trusted by declaring it in `session.yaml`; its tools enter only the orchestrator graph behind a `destructive`-class HITL gate, never a subagent, and the server's own network path lies outside the `SwarmyHttpClient`/`ScopeRegistry`/`ResourceLimiter` perimeter by design.
 
 ### Known Risks & Accepted Trade-offs
 
@@ -133,9 +134,10 @@ Design-level decisions, each anchored in the decision log — not compliance fin
 | `os.chmod` cannot express POSIX 0600 on Windows; ACL hardening is out of scope for v0.1 | Medium | Documented platform limitation; the mode step is a no-op on Windows. Use OS-level folder protection there. |
 | Sanitized session context travels to third-party LLM providers (orchestrator, subagents, judge) | Medium | Inherent to an LLM tool; budgets + masking shrink exposure. Provider/model choice is an operator decision (`model`, `judge.model` config). |
 | Outbound secret detection in the HTTP client is **warn-not-block**: a call whose headers/body/query contain an operator secret value proceeds (with a warn event and masked preview) | Medium | Deliberate: the operator passed the credential by name for authenticated testing; hard-blocking would break the tool's purpose. The warn + preview keep the operator informed. |
-| Report renders target-derived strings as markdown through jinja2 with `autoescape=False` | Low | Markdown has no single escape grammar; full HTML autoescape would break output. The escaping contract (D29): every target/LLM-derived field is markdown/HTML-neutralized in the view models (`ReportGenerator._report_safe`), mermaid labels are restricted to a safe charset without `<`/`>`. The report stays draft-marked and requires pentester review; consumers must treat `report.md` as untrusted content, like any raw target artifact. |
+| Report renders target-derived strings as markdown through jinja2 with `autoescape=False` | Low | Markdown has no single escape grammar; full HTML autoescape would break output. The escaping contract (D29): every target/LLM-derived field is markdown/HTML-neutralized in the view models (`_report_safe` in `swarmy/report/generator.py`, applied by `ReportGenerator`), mermaid labels are restricted to a safe charset without `<`/`>`. The report stays draft-marked and requires pentester review; consumers must treat `report.md` as untrusted content, like any raw target artifact. |
 | In-process event bus and delegation have no transport encryption/authentication (ASI07) | Low | All inter-agent communication is local function/graph calls inside one process; there is no wire to protect in v0.1. External transports are out of scope. |
 | CI third-party actions pinned by version tag (`@v4`, `@v6`), not commit SHA | Low | Standard upstream tags; upgrade to SHA pinning if the repository becomes a higher-value target. |
+| Configured MCP servers bypass the platform HTTP perimeter: their calls reach the network on the server's own path, not through `SwarmyHttpClient`/`ScopeRegistry`/`ResourceLimiter` (D50) | Medium | Accepted by design. Declaring a server in `session.yaml` is the operator's explicit, snapshotted, auditable per-server trust decision; only remote `http(s)` servers are configurable (no stdio); every tool call is gated `destructive` under every profile incl. `yolo`, and the tools never reach subagents. |
 
 ---
 
@@ -164,6 +166,7 @@ These are the security domains this architecture involves and what the policy **
 - Module `guardrails.yaml` rules may only **add** denies with the declarative predicates (`any_param_matches`, `url_matches`, `header_matches`, `body_size_above`, `tool_in`) — never whitelists that re-allow a platform deny.
 - A guardrail hit MUST: not execute the call, journal the attempt, publish `GuardrailBlocked`, and return the rule id + reason as textual feedback to the agent (spec §8.5) so the swarm replans within the rules.
 - Guardrail regexes come from config; they MUST pass the structural loop-safety (ReDoS) analyzer — analysis failure rejects the pattern, fail-closed (D37, CWE-1333). Never weaken that analyzer to a string heuristic.
+- The scan surface is capped deterministically: a call whose serialized arguments exceed `MAX_ARGS_SCAN_BYTES` (256 KiB) is denied by the pipeline itself (`invariant:args-scan-size-cap`, `guardrails/pipeline.py`) **before** any rule regex runs — a cap on ReDoS pressure from model-authored arguments (F-10, CWE-1333).
 
 ### Secret Management
 
@@ -189,7 +192,7 @@ These are the security domains this architecture involves and what the policy **
 
 ### Input Validation & Config
 
-- Every boundary — CLI flags, `session.yaml`, `secrets.yaml`, `AGENT.md` frontmatter, `guardrails.yaml`, skills manifests, tool arguments, event payloads — MUST be validated by Pydantic v2 models with `extra="forbid"`; unknown keys are rejected, not ignored.
+- Every boundary — CLI flags, `session.yaml`, `secrets.yaml`, `AGENT.md` frontmatter, `guardrails.yaml`, skills manifests, tool arguments, event payloads — MUST be validated by Pydantic v2 models with `extra="forbid"`; unknown keys are rejected, not ignored. One documented exception: skill frontmatter (`SkillFrontmatter`, `core/skills.py`) ignores unknown keys (`extra="ignore"`) because the agentskills.io frontmatter is extensible, while `name`/`description`/`compatibility` are still validated fail-fast.
 - Session start MUST be fail-fast and aggregate **all** problems (missing file, bad YAML, unknown event type, module contract violation, skills-container violation, name collisions) before the first LLM call (arch invariant 9). Problems never open the UI.
 - YAML MUST be parsed with `yaml.safe_load` only. No `eval`/`exec`/`pickle` anywhere in domain code.
 - Guardrail regexes come from config: compile-time `re.error` and analyzer rejection MUST be caught and reported fail-fast (aggregated), never crash mid-session.
@@ -209,7 +212,8 @@ These are the security domains this architecture involves and what the policy **
 
 ### Dependency & Supply Chain Management
 
-- Exact versions pinned hash-verified in `uv.lock` (70 runtime packages; 98 with the dev group); lower bounds declared in `pyproject.toml`. `uv lock --check` runs in CI — commit lock updates with `pyproject.toml` changes.
+- Exact versions pinned hash-verified in `uv.lock` (86 runtime packages; 108 with the dev group; 114 locked in total — third-party packages, the root package excluded; counted over the required `dependencies` edges of `uv.lock`, platform markers not evaluated, optional extras not followed); lower bounds declared in `pyproject.toml`. `uv lock --check` runs in CI — commit lock updates with `pyproject.toml` changes.
+- `langchain-mcp-adapters>=0.1.0` (locked 0.3.2 with `mcp` 1.30.0) is a runtime dependency adopted for the D50 MCP integration; its transitive weight (16 locked packages) was reviewed at adoption like any other runtime dependency.
 - `deepagents` is pinned `>=0.7.41,<0.8` and upgraded **only** via the D18 procedure: manual changelog review → bump lock → full `make check`; security fixes may land out of band.
 - Add runtime dependencies only when necessary (P4); prefer stdlib; review new dependencies for maintenance activity, known vulnerabilities, and transitive weight before adoption.
 - Automated vulnerability scanning (e.g., Dependabot on GitHub, or a scheduled `pip-audit`) MUST be enabled before public distribution.
@@ -247,7 +251,7 @@ Rules:
 - Subagents get the **platform tool allowlist only** (`memory_*`, `emit_event`, `http_*`, `session_info`, `update_finding_status`) — never the bus, journal, or store directly (arch invariant 6). Reserved name prefixes (`memory_`, `event_`, `session_`) are forbidden in custom tool names; collisions fail the session start.
 - Every tool's parameters MUST be fully typed (Pydantic-grade annotations; `Any` and `dict[str, Any]` forbidden — the loader rejects them) and carry a non-empty LLM-facing docstring that honestly describes behavior; no deceptive descriptions.
 - Every tool MUST declare its risk class (`swarmy_risk_class`); an **undeclared module tool defaults to the most gated class `destructive`**, never the least (D34).
-- HITL strictness profiles gate risk classes: `paranoid` gates everything except passive (network-write, verify, destructive); `normal` (default) gates verify + destructive; `yolo` gates only destructive. A module manifest may only **add** gates (`interrupt_on` is add-only: removing an operator gate or naming an unknown tool is a load error, D34). Shipping a new side-effecting tool requires deciding its class explicitly.
+- HITL strictness profiles gate risk classes: `paranoid` gates everything except passive (network-write, verify, destructive); `normal` (default) gates verify + destructive; `yolo` gates only destructive. In `interactive` mode (the default) the orchestrator additionally gates the verify/destructive class floor and the significant-fork tool `update_finding_status` regardless of profile (`core/hitl.py`); that floor lives in the orchestrator graph only — subagent graphs carry the profile gates plus their module entries (Issue #51) — and `mission` keeps the pure matrix. A module manifest may only **add** gates (`interrupt_on` is add-only: removing an operator gate or naming an unknown tool is a load error, D34). Shipping a new side-effecting tool requires deciding its class explicitly.
 - Dangerous operations are restricted **regardless of agent request** by engine rules (e.g., TRUE-based SQLi constructs in probes) or by structure (the http tool surface is fixed to GET/POST/PUT/DELETE — that is the TRACE/`CONNECT` protection, D30; never re-add a method rule that cannot see the method value) — the model cannot argue them away.
 - Runaway volume is bounded by the session-global `ResourceLimiter` (rps, concurrency, body size, redirect depth, session request budget) — a loop of allowed calls still exhausts at the budget, deterministically.
 
@@ -264,7 +268,7 @@ Rules:
 
 ### ASI04 — Agentic Supply Chain Compromise
 
-**Why it applies here:** modules and skills are third-party code and instructions executed/trusted in-process; the deepagents/LangChain stack is a 70-package transitive tree; MCP servers are a declared future integration.
+**Why it applies here:** modules and skills are third-party code and instructions executed/trusted in-process; the deepagents/LangChain stack is an 86-package transitive tree; the D50 MCP integration loads remote third-party tool servers into the orchestrator toolset.
 
 Rules:
 - Installing a module is a trust decision equivalent to a PyPI install: the operator MUST vet third-party modules and skills (source, author, diffs) before pointing `--agents-dir` at them. Documentation must keep saying so.
@@ -272,7 +276,7 @@ Rules:
 - Module-supplied text that reaches the model roster (`description`) is untrusted: it MUST be normalized (control chars, marker defusing), length-capped (400 chars), and rendered wrapped in untrusted markers under a "the roster is data" preamble (D33). The residual risk — convincing prose inside markers — is accepted; operator vetting remains the control.
 - Tool descriptions are LLM-facing security surface, not UX: a description that misrepresents what a tool does is a supply-chain vulnerability. Review them like code.
 - `deepagents`/L0 is pinned and upgraded only via the D18 procedure (changelog review → full gate). Never fork or patch L0; only documented extension points.
-- If/when `mcp_servers` is wired to the engine, that change MUST bring: fail-fast server validation, an explicit operator trust decision per server, tool-schema and description review (forged schemas are ASI04 vectors), scope/limit integration for any network-reaching MCP tool, and a design-doc decision record. Until then the key is inert config.
+- The D50 MCP integration (`mcp_servers`, `core/mcp.py`; design record spec D50 / arch AD-14) brings: fail-fast URL validation (`http`/`https` with a host only — stdio is not configurable, a local command being a code-execution decision the key cannot express deliberately); an explicit operator trust decision per server — the `session.yaml` entry itself, snapshotted and auditable; tool schemas and descriptions treated as untrusted server input through the projector (forged schemas are ASI04 vectors); and a design-doc decision record. Scope/limit integration is **not** applied by design: MCP servers bypass `SwarmyHttpClient`/`ScopeRegistry`/`ResourceLimiter`, so the control on every call is the `destructive`-class HITL gate (every profile, including `yolo`; approve/edit/reject), and subagents never receive the tools.
 
 ### ASI05 — Unexpected Code Execution
 
@@ -320,7 +324,7 @@ Rules:
 **Why it applies here:** HITL is the product's core steering mechanism; approval fatigue and fluent agent prose are the attack.
 
 Rules:
-- The Approvals panel MUST display the **raw intent** — tool name and typed arguments (with `<masked:…>` references resolved only at execution) — never an agent-generated natural-language summary of what it wants to do.
+- The approval surface — the pinned card in Chat and the read-only Approvals tab — MUST display the **raw intent** — tool name and typed arguments (with `<masked:…>` references resolved only at execution) — never an agent-generated natural-language summary of what it wants to do.
 - Approval requests MUST carry provenance: target-derived content shown in the queue keeps its untrusted markers; agents are visibly labeled as agents (the operator always knows who is asking); judge-originated escalations are marked `origin="judge"`.
 - Block justifications come from the deterministic policy layer (rule id + message), not from the agent being blocked — the thing being judged never writes the rationale for its own approval.
 - Forced override of a deny is an `OperatorDecision` — an explicit, journaled, attributed act; it must never be collapsible into a routine approve click.
@@ -346,7 +350,7 @@ These guidelines apply to ALL contributors: human developers, code reviewers, an
 
 ### Input Validation
 
-- Validate every external input at its boundary with a Pydantic v2 model (`extra="forbid"`): CLI args, config files, manifest frontmatter, guardrail rules, skills manifests, tool arguments, event payloads. No `dict[str, Any]` schemas at boundaries.
+- Validate every external input at its boundary with a Pydantic v2 model (`extra="forbid"`): CLI args, config files, manifest frontmatter, guardrail rules, skills manifests, tool arguments, event payloads. No `dict[str, Any]` schemas at boundaries. Skill frontmatter is the documented exception (`extra="ignore"` — agentskills.io frontmatter is extensible; `name`/`description`/`compatibility` are still validated fail-fast).
 - Reject unknown fields; never silently drop them. Aggregate all validation problems and fail fast (session-start style), rather than first-error abort.
 - Parse YAML with `yaml.safe_load` only — `yaml.load`/`unsafe_load`/`Loader=` variants are forbidden.
 - Prefer allowlists (scope allowlist, event-type registry, tool allowlist, declared risk classes) over denylists in every new mechanism.
@@ -395,9 +399,9 @@ These guidelines apply to ALL contributors: human developers, code reviewers, an
 
 ### Secrets & Configuration
 
-- Operator secrets exist **only** in `secrets.yaml` (mode 0600) and are referenced everywhere else as `<masked:name>` (AD-5). `SessionConfig` must never gain a field that can hold a raw secret value; the declared-but-inert `mcp_servers` key must stay value-free the same way.
+- Operator secrets exist **only** in `secrets.yaml` (mode 0600) and are referenced everywhere else as `<masked:name>` (AD-5). `SessionConfig` must never gain a field that can hold a raw secret value; the `mcp_servers` key holds remote server URLs only and must stay value-free of credentials (no `user:pass@` userinfo, no tokens in the URL) the same way.
 - Secrets never appear in: source code, tests (use obviously fake placeholders), commit messages, the journal, `session.yaml`, reports, or chat transcripts.
-- Session folders (`memory.sqlite`, `evidence/`, `secrets.yaml`) are gitignored; never commit, copy into `dist/`, or attach them to bug reports.
+- The default session folders (`swarmy-session/`, `demo-session/`, `demos/*/session/`) are gitignored — a custom `--session-dir` is not, so never commit, copy into `dist/`, or attach a session folder (`memory.sqlite`, `evidence/`, `secrets.yaml`) to bug reports.
 - Rotate any credential that was exposed unmasked to a model context or committed by accident, and treat the exposure as a security incident.
 
 ---
@@ -419,7 +423,7 @@ These directives are non-negotiable for any AI agent (Copilot, Cursor, Qoder, et
 9. **Preserve the tool contract** — loader validations (typing, docstrings, forbidden imports incl. `skills/**/*.py`, reserved prefixes, declared event types, risk classes, undeclared → `destructive`, add-only `interrupt_on`) must not be loosened; new tools declare a risk class and honest docstrings. Deceptive tool descriptions are a supply-chain vulnerability, not a UX choice.
 10. **No unbounded autonomy** — new autonomy, delegation, or retry behavior must ship with numeric bounds (budgets, caps, timeouts) wired to the session-global limiters and journaled events.
 11. **Design-doc sync** — changing security-relevant behavior requires updating `docs/development/spec.md`/`architecture.md` and recording the decision (D*/RD* journals) **in the same change**; divergence between code and design docs is a defect.
-12. **Ask before boundary changes** — if a change touches scope enforcement, guardrails, HITL, secret handling, the projector, module/skills loading, or wires the `mcp_servers` key to the engine, flag it for human review rather than merging quietly.
+12. **Ask before boundary changes** — if a change touches scope enforcement, guardrails, HITL, secret handling, the projector, module/skills loading, or the `mcp_servers` integration (which servers are reachable, how their tools are gated), flag it for human review rather than merging quietly.
 
 ### Behavioral Guidelines for Agents
 
@@ -435,13 +439,13 @@ These directives are non-negotiable for any AI agent (Copilot, Cursor, Qoder, et
 
 | File | Purpose |
 | --- | --- |
-| `pyproject.toml` | Ruff strict rules (incl. `ANN401` ban, `PTH`), ty strict rules, coverage gates (85% unit / 70% integration), dependency lower bounds, per-file ANN401 exception register |
-| `uv.lock` | Exact pinned, hash-verified dependency set (70 runtime / 98 total packages); `uv lock --check` enforced in CI |
+| `pyproject.toml` | Ruff strict rules (incl. `ANN401` ban, `PTH`), ty rules, coverage configuration (branch coverage; the recorded `pragma: no cover` point exceptions — the 85%/70% thresholds themselves are enforced by the `Makefile` and CI), dependency lower bounds, per-file ANN401 exception register |
+| `uv.lock` | Exact pinned, hash-verified dependency set (86 runtime / 114 total packages; 108 with the dev group — root package excluded, required `dependencies` edges of the lock, markers not evaluated); `uv lock --check` enforced in CI |
 | `.github/workflows/ci.yml` | 4-platform CI matrix (least-privilege permissions); lock check, lint, type check, coverage gates, smoke tests, Python 3.15 target job |
 | `Makefile` | Developer gate entry point (`make check`), D18 deepagents upgrade procedure |
-| `.gitignore` | Excludes session folders, `.venv`, coverage artifacts |
+| `.gitignore` | Excludes the default session folders (`swarmy-session/`, `demo-session/`, `demos/*/session/`, `demos/*/run.log`, `demos/*/reports/`), `.venv`, coverage artifacts |
 | `agents/*/guardrails.yaml` | Built-in modules' deterministic deny rules (reference examples of the module rule DSL; shipped as `swarmy/agents`) |
-| `skills/` + `agents/*/skills/` | Read-only instruction containers for the orchestrator and modules (D42/D43) |
+| `skills/` (orchestrator container) + optional `<module>/skills/` in user modules | Read-only instruction containers (D42/D43): the repository-root orchestrator container (shipped as `swarmy/skills`, mounted under `/skills/`) and the optional `skills/` directory of a module (mounted under `/module-skills/<name>/`); no built-in module ships a `skills/` directory |
 | `docs/development/spec.md` §8, `architecture.md` §6–§8, §16–§17 | Canonical security design: threat model, guardrail layers, sanitization boundary, pipelines, invariants, anti-patterns |
 | *(session-time, never committed)* `session.yaml` / `secrets.yaml` / `memory.sqlite` / `evidence/` | The portable session folder — raw persistence boundary |
 
@@ -453,3 +457,5 @@ These directives are non-negotiable for any AI agent (Copilot, Cursor, Qoder, et
 | ---------- | ----------- | ------ |
 | 2026-11-26 | maintainers | Initial version |
 | 2026-12-01 | maintainers | Regenerated from a full re-analysis of the v0.1 tree: corrected the MCP entry point (`mcp_servers` declared but unwired in v0.1), updated dependency counts (70 runtime / 98 locked), aligned rules with the decision log through D45 (skills read-only routes, generalist, judge-gate ledger, ReDoS analyzer, DNS pinning), added invariant 11 (read-only skills) to the agent constraints |
+| 2026-12-02 | maintainers | Docs audit + D50: MCP servers wired (`langchain-mcp-adapters`, `core/mcp.py`) — ASI04 activated with the D50 controls (fail-fast remote-URL validation, per-call `destructive` HITL gate, projected schemas; HTTP-perimeter bypass accepted and documented); `--resume` rejects fresh-start overrides; dependency counts 87 runtime / 109 dev / 114 locked; skills frontmatter `extra="ignore"` exception documented; args-scan size cap documented; `interactive`-mode orchestrator floor documented; no built-in module ships `skills/` |
+| 2026-12-02 | maintainers | Independent second pass: dependency counts corrected to 86 runtime / 108 with dev / 114 locked (root package excluded); the Approvals tab named read-only (decisions are given on the pinned Chat card); `_report_safe` attributed to its module; coverage thresholds attributed to the `Makefile`/CI; gitignore coverage stated for the default session folders only |

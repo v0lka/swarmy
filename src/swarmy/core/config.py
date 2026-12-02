@@ -30,6 +30,7 @@ import os
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import (
@@ -302,11 +303,16 @@ class TargetConfig(BaseModel):
 
 
 class MemoryConfig(BaseModel):
-    """The ``memory`` section (arch §12.1): FTS5 in v0.1, ``vec`` is phase 2."""
+    """The ``memory`` section (arch §12.1): FTS5 in v0.1; ``vec`` is phase 2.
+
+    ``vec`` is not merely unimplemented — it is rejected here, fail-fast: a
+    value that validates but is silently ignored would be a lie to the
+    operator (the key is the phase-2 seam, nothing reads it in v0.1).
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    search_backend: Literal["fts5", "vec"] = "fts5"
+    search_backend: Literal["fts5"] = "fts5"
 
 
 class ContextConfig(BaseModel):
@@ -400,7 +406,7 @@ class SessionConfig(BaseModel):
     guardrails: GuardrailsConfig = Field(default_factory=GuardrailsConfig)
     judge: JudgeConfig = Field(default_factory=JudgeConfig)
     policies: list[PolicySpec] = Field(default_factory=list)  # defaults live in §9.3 wiring
-    mcp_servers: list[str] = Field(default_factory=list)
+    mcp_servers: list[str] = Field(default_factory=list)  # remote MCP server URLs (D50)
     agents_dirs: list[Path] = Field(default_factory=list)  # user module roots (spec §4.5)
 
     @field_validator("policies", mode="before")
@@ -426,6 +432,27 @@ class SessionConfig(BaseModel):
                 item = renamed
             fixed.append(item)
         return fixed
+
+    @field_validator("mcp_servers")
+    @classmethod
+    def _mcp_servers_are_remote_urls(cls, value: list[str]) -> list[str]:
+        """Accept remote MCP servers only (D50): ``http(s)`` URLs with a host.
+
+        A stdio server would be a local command the session spawns — a code
+        execution decision the ``list[str]`` key cannot express deliberately
+        — so anything but a remote URL is one config problem per entry
+        (SECURITY.md ASI04).
+        """
+        problems: list[str] = []
+        for index, url in enumerate(value, start=1):
+            parts = urlsplit(url)
+            if parts.scheme not in {"http", "https"} or not parts.netloc:
+                problems.append(
+                    f"mcp_servers[{index}]: {url!r} is not a remote http(s) MCP server URL"
+                )
+        if problems:
+            raise ValueError("; ".join(problems))
+        return value
 
     @classmethod
     def load(
@@ -489,9 +516,7 @@ class SessionConfig(BaseModel):
         if raw is None:
             return {}, []
         if not isinstance(raw, dict):
-            return {}, [
-                f"session config file {path}: top level must be a mapping of section names"
-            ]
+            return {}, [f"session config file {path}: top level must be a mapping of section names"]
         return {str(key): value for key, value in raw.items()}, []
 
 
@@ -508,8 +533,11 @@ def snapshot_yaml(config: SessionConfig, secrets: SecretsConfig | None = None) -
     """Render the ``session.yaml`` audit snapshot (arch §3.3, §12.2, AD-5).
 
     The snapshot mirrors the *applied* configuration (post-resolution) and is
-    written at session start (and after operator scope changes) into the
-    session folder. Secret values are structurally absent: ``secrets`` is
+    written once, at session start (``Session.open``, arch §3.3), into the
+    session folder — a later ``Session.extend_scope`` does not rewrite it
+    (the operator addition is journaled as ``ScopeChanged``; a resumed session
+    starts from this snapshot, D28). Secret values are structurally absent:
+    ``secrets`` is
     rendered only as the ``<category>.<name> → <masked:name>`` reference map
     of :meth:`SecretsConfig.masked_snapshot` (arch §6.8), so the snapshot is
     safe to share for audit.

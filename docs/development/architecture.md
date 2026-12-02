@@ -2,7 +2,7 @@
 
 - **Version:** 0.1-draft
 - **Date:** 2026-11-25
-- **Basis:** [spec.md](spec.md) v0.6-draft — adopted decisions D1–D50, phases F0–F6
+- **Basis:** [spec.md](spec.md) v0.6-draft — adopted decisions D1–D51, phases F0–F6
 - **Status:** design document; detail sufficient to implement the codebase
 - **Languages:** English (documentation, code, identifiers, CLI, UI)
 
@@ -11,7 +11,7 @@
 ## 1. Purpose and reading rules
 
 The specification (`spec.md`) fixes **what** is built and **why** (principles P1–P5,
-decisions D1–D50). This document fixes **how** the specification maps onto code: the
+decisions D1–D51). This document fixes **how** the specification maps onto code: the
 set of packages, types, interfaces, pipelines, data schemas and the responsibilities
 of each component.
 
@@ -381,6 +381,17 @@ is in L1. A launch without arguments opens the start screen (§10.1, D48) — th
 picker, help and exit; no L0 stack is imported before a config is chosen. Headless
 mode is out of scope for v0.1 (spec §1.4): `cli.py` always brings up the TUI
 (`SwarmyHome` → `SwarmyTui`).
+
+**Default session folder (D51).** Without `--session-dir` a fresh start creates the
+session folder `swarmy-session` **next to the session config** —
+`cli.default_session_dir(config_path)` resolves to
+`config_path.resolve().parent / "swarmy-session"` inside `_open_config`, the one path
+the positional config and the start screen's "new scan" share — never relative to the
+working directory: `swarmy demo/demo.yaml` run from the repository root puts the folder
+into `demo/`, not into the root. Like the convention `goal.md` and `secrets.yaml`, the
+session travels with its config, and the D49 archive of an existing folder becomes its
+sibling there. An explicit `--session-dir PATH` is passed through verbatim (the demo
+launchers rely on it).
 
 **Opening goal.** A goal file — `--goal-file PATH`, or by convention `goal.md` lying
 next to the session config when the flag is absent — is read by the CLI (UTF-8,
@@ -2099,7 +2110,7 @@ POSIX-only APIs in the core (§11 spec) — paths via `pathlib`, no process fork
 | Section | §spec | Decisions |
 |--------|-------|---------|
 | §2 Overview, layers, dependencies | 3.1–3.3 | P2–P4, D4, D16 |
-| §3 Code base, pyproject, session | 11, 12.1, 6.1 | D8, D17, D18, D48, D50, AD-1, AD-2, AD-5 |
+| §3 Code base, pyproject, session | 11, 12.1, 6.1 | D8, D17, D18, D48, D50, D51, AD-1, AD-2, AD-5 |
 | §4 Domain models and memory | 6.1–6.4 | D2, D9, D20, AD-6 |
 | §5 Events | 5.2, 5.3 | D3, D9 |
 | §6 Tools and guardrails | 4.3, 7.1–7.4, 8.1–8.7 | D6, D11, D12, D20, D21, AD-7 |

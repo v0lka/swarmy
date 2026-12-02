@@ -188,8 +188,9 @@ everything ── Note / Fact (free-form records with tags)
 
 ### 4.1. Session folder
 
-A session is a portable folder (`./swarmy-session` by default, changed with the
-`--session-dir` flag):
+A session is a portable folder (`swarmy-session` **next to the session config**
+by default — wherever the config file lies, whatever the current directory;
+changed with the `--session-dir` flag):
 
 ```
 <session-dir>/
@@ -408,7 +409,7 @@ swarmy --version
 | `--profile` | HITL strictness profile; overrides the config (fresh start; rejected with `--resume`) |
 | `--mode` | orchestrator autonomy mode; overrides the config (fresh start; rejected with `--resume`) |
 | `--model provider:model` | orchestrator model; overrides the config |
-| `--session-dir PATH` | session folder (`./swarmy-session` by default; fresh start — rejected with `--resume`) |
+| `--session-dir PATH` | session folder (by default `swarmy-session` next to the session config file — `swarmy demo.yaml` puts it beside `demo.yaml`, never in the current directory; fresh start — rejected with `--resume`) |
 | `--goal-file PATH` | UTF-8 text file with the opening goal; the console sends it as the first chat message on start, so the mission begins without typing. Default: `goal.md` next to the config file, when present. **Cannot** be combined with `--resume` |
 | `--resume SESSION_DIR` | resume an existing session; **cannot** be combined with a config path or `--goal-file` (the goal is already in the journal — no auto-start), nor with the fresh-start overrides `--profile`, `--mode`, `--agents-dir`, `--session-dir` — a usage error, exit 2 (only `--model` applies: the session is rebuilt from its own `session.yaml`) |
 | `--version` | version |
@@ -420,7 +421,8 @@ Behavior:
   applies to a `--goal-file` / `goal.md` that is unreadable or empty;
 - if `secrets.yaml` lies next to the config file — it is copied into the
   session folder with `0600` permissions (§4.3);
-- if the session folder (`--session-dir`, default `./swarmy-session`) already
+- if the session folder (`--session-dir`, by default `swarmy-session` next to
+  the config) already
   contains a session (`memory.sqlite`), a fresh start does **not** fail: the
   **existing-session dialog** asks — **Continue existing session** (the
   `--resume` path: the folder's own `session.yaml`, no goal auto-start) or

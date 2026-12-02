@@ -14,9 +14,11 @@ command-line reference.
 
 The CLI is a thin wrapper (argparse, no CLI framework — P4): it resolves the
 ``SessionConfig`` (CLI flags → file → defaults, fail-fast with one report),
-prepares the session folder (operator secrets next to the config file are
-copied into it as ``secrets.yaml`` mode 600) and launches :class:`SwarmyTui`
-— headless mode is out of scope for v0.1. Config problems never open the UI.
+prepares the session folder (``--session-dir``, or by default ``swarmy-session``
+**next to the session config** — D51, never relative to the working directory;
+operator secrets next to the config file are copied into it as ``secrets.yaml``
+mode 600) and launches :class:`SwarmyTui` — headless mode is out of scope for
+v0.1. Config problems never open the UI.
 
 ``--resume`` rebuilds the session from the folder's own ``session.yaml``
 snapshot (arch §13.1): only ``--model`` is honored there; combining it with a
@@ -70,13 +72,27 @@ if TYPE_CHECKING:
     #: The resolved-config carrier handed to the launch paths.
     LoadedConfig = tuple[SessionConfig, SecretsConfig | None]
 
-#: Default session folder for a fresh start (arch §3.4: ``--session-dir``).
-DEFAULT_SESSION_DIR: Path = Path("swarmy-session")
+#: Name of the session folder a fresh start creates by default **next to the
+#: session config** (arch §3.4: ``--session-dir``; D51) — the same convention
+#: as ``goal.md`` and ``secrets.yaml``, so the session lives where the operator
+#: keeps its config, never in whatever directory the shell happened to be in.
+DEFAULT_SESSION_DIR_NAME: str = "swarmy-session"
 
 #: The convention goal file looked up next to the session config when
 #: ``--goal-file`` is not given (arch §3.4): the demo launchers and the
 #: headless driver use the same name, so one ``goal.md`` serves every mode.
 GOAL_FILE_NAME: str = "goal.md"
+
+
+def default_session_dir(config_path: Path) -> Path:
+    """The session folder a fresh start creates when ``--session-dir`` is absent.
+
+    ``<config dir>/swarmy-session`` (D51), resolved to an absolute path: the
+    folder is a sibling of the session config it was started from, like the
+    convention ``goal.md`` and ``secrets.yaml``, so the operator finds it where
+    the config is — independent of the working directory.
+    """
+    return config_path.resolve().parent / DEFAULT_SESSION_DIR_NAME
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -117,7 +133,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--session-dir",
         metavar="PATH",
-        help=f"session folder to create (default: {DEFAULT_SESSION_DIR})",
+        help=(
+            "session folder to create "
+            f"(default: {DEFAULT_SESSION_DIR_NAME} next to the session config)"
+        ),
     )
     parser.add_argument(
         "--goal-file",
@@ -270,10 +289,15 @@ def _resolve_opening_goal(goal_file: str | None, config_path: Path) -> str | Non
 
 
 def _open(args: Namespace) -> int:
-    """Resolve the config (fail-fast) and launch the console on a fresh session."""
+    """Resolve the config (fail-fast) and launch the console on a fresh session.
+
+    Without ``--session-dir`` the folder is the default **next to the config**
+    (:func:`default_session_dir`, D51) — resolved inside :func:`_open_config`,
+    which the start screen's "new scan" shares.
+    """
     return _open_config(
         Path(args.config),
-        session_dir=Path(args.session_dir) if args.session_dir else DEFAULT_SESSION_DIR,
+        session_dir=Path(args.session_dir) if args.session_dir else None,
         profile=args.profile,
         mode=args.mode,
         model=args.model,
@@ -285,7 +309,7 @@ def _open(args: Namespace) -> int:
 def _open_config(
     config_path: Path,
     *,
-    session_dir: Path = DEFAULT_SESSION_DIR,
+    session_dir: Path | None = None,
     profile: str | None = None,
     mode: str | None = None,
     model: str | None = None,
@@ -296,7 +320,9 @@ def _open_config(
 
     Shared by the positional-config path (``swarmy <config>``) and the start
     screen's "new scan" item: the chosen file goes through exactly the same
-    config validation, secrets copy and goal-file resolution.
+    config validation, secrets copy and goal-file resolution. ``session_dir``
+    ``None`` (no ``--session-dir``) is the default beside the config
+    (:func:`default_session_dir`, D51).
     """
     from swarmy.core.config import (
         ConfigError,
@@ -304,6 +330,9 @@ def _open_config(
         SessionConfig,
         load_secrets,
     )
+
+    if session_dir is None:
+        session_dir = default_session_dir(config_path)
 
     overrides: dict[str, object] = {
         "profile": profile,

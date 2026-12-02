@@ -2,7 +2,7 @@
 
 - **Version:** 0.1
 - **Date:** 2026-11-25
-- **Basis:** [spec.md](spec.md) v0.6-draft (principles P1–P5, decisions D1–D50,
+- **Basis:** [spec.md](spec.md) v0.6-draft (principles P1–P5, decisions D1–D51,
   phases F0–F6 §12.3) and [architecture.md](architecture.md) v0.1-draft
   (components §2.3, decisions AD-1–AD-14, invariants §16, anti-patterns §17,
   tracing §18)
@@ -50,7 +50,7 @@
 | **M3 Swarm and HITL** | P3.1–P3.5 | F3 | Orchestrator: config/session/engine, runtime + event policies, HITL (profiles, queue), LLM judge, async parallelism of delegations | "finding → verification" scenario via events; parallel `task()` with global limits; the approval queue works | 19 |
 | **M4 Operator console** | P4.1–P4.4 | F4 | TUI: the v0.1 panel set (the layout is redesigned in M6), chat, HITL approvals, attack trees | The full session is driven from the TUI without CLI input | 11 |
 | **M5 Reference swarm and release** | P5.1–P5.5 | F5, F6 | Built-in `crawler` and `xss-detector` modules, minimal attack trees, demo session, report, v0.1 release | F5 demo session; `report.md` is generated from the F5 session; v0.1 acceptance (installation from git, D17) | 12 |
-| **M6 Console redesign** (post-v0.1) | P6.1–P6.5 + the post-M6 addendum (T6.A1–T6.A4) | — (spec D46/D47, D41/D48–D50, arch AD-11/AD-12/AD-13/AD-14) | Chat-centric console: the nudge path, thread reads, design tokens, two layout regimes, the full context window with agent chips, 7+1 tabs, the pinned HITL card, `f1`; the import-rule gate restored | A nudge reaches a running subagent; the console relayouts without losing state; the gate is green; the documents match; the addendum's session-start and MCP tasks are delivered | 24 (20 of P6.1–P6.5 + the T6.A1–T6.A4 addendum) |
+| **M6 Console redesign** (post-v0.1) | P6.1–P6.5 + the post-M6 addendum (T6.A1–T6.A5) | — (spec D46/D47, D41/D48–D51, arch AD-11/AD-12/AD-13/AD-14) | Chat-centric console: the nudge path, thread reads, design tokens, two layout regimes, the full context window with agent chips, 7+1 tabs, the pinned HITL card, `f1`; the import-rule gate restored | A nudge reaches a running subagent; the console relayouts without losing state; the gate is green; the documents match; the addendum's session-start and MCP tasks are delivered; the session folder lands beside its config | 25 (20 of P6.1–P6.5 + the T6.A1–T6.A5 addendum) |
 
 Milestones depend linearly (phase composition and exact dependencies are in §11):
 
@@ -1562,10 +1562,12 @@ coverage gates; the documents match the implementation.
 ### Post-M6 addendum — session start and MCP (recorded after delivery)
 
 **Composition:** T6.A1 opening goal file · T6.A2 start screen and existing-session dialog ·
-T6.A3 MCP servers · T6.A4 `--resume` rejects fresh-start overrides.
+T6.A3 MCP servers · T6.A4 `--resume` rejects fresh-start overrides · T6.A5 the default
+session folder beside the config.
 **Basis:** operator feedback recorded after the console redesign (spec §13.3: D41 — the
-goal file, D48 — the start screen, D49 — the existing-session dialog, D50 — MCP servers;
-arch AD-14). The tasks are recorded against the delivered code; every AC names its test.
+goal file, D48 — the start screen, D49 — the existing-session dialog, D50 — MCP servers,
+D51 — the default session folder beside the config; arch AD-14). The tasks are recorded
+against the delivered code; every AC names its test.
 
 #### T6.A1 — Opening goal file (spec D41)
 - **What:** `--goal-file PATH`, or `goal.md` next to the session config, becomes the
@@ -1687,6 +1689,27 @@ arch AD-14). The tasks are recorded against the delivered code; every AC names i
     (`test_resume_and_config_are_mutually_exclusive`); `--resume` + `--model` still
     dispatches (`test_resume_with_model_override_still_dispatches`)
 
+#### T6.A5 — The default session folder beside the config (spec D51)
+- **What:** without `--session-dir` a fresh start creates `swarmy-session` **next to the
+  session config** (`swarmy <config>` and the start screen's "new scan" alike), never in
+  the working directory; an explicit `--session-dir PATH` is passed through verbatim.
+- **Where:** `src/swarmy/cli.py` (`default_session_dir`, `_open`, `_open_config`),
+  `tests/unit/test_cli_full.py`.
+- **How:** `default_session_dir(config_path)` = `config_path.resolve().parent /
+  "swarmy-session"`; `_open` passes `session_dir=None` when the flag is absent and
+  `_open_config` resolves the default — the one path both launch routes share; the
+  `--help` text names the default.
+- **Acceptance criteria:**
+  - [x] no `--session-dir` → the folder handed to `Session.open` is
+    `<config dir>/swarmy-session`, with the CWD in a different directory
+    (`test_fresh_start_without_session_dir_opens_beside_the_config`,
+    `test_default_session_dir_is_the_config_directory_sibling`)
+  - [x] the start screen's chosen config gets the same default
+    (`test_start_screen_config_gets_the_default_session_dir_beside_it`)
+  - [x] an explicit `--session-dir` wins and is passed verbatim
+    (`test_explicit_session_dir_overrides_the_config_sibling`); `--help` states the
+    default (`test_help_documents_the_session_dir_default`)
+
 > **Count note (addendum audit, 2026-12-02).** The suites the addendum names postdate the
 > last recorded gate run (the 2026-12-02 note above: 1203 unit / 77 integration).
 > `pytest --collect-only -q` on the working tree: `tests/unit` 1264 collected,
@@ -1702,6 +1725,12 @@ arch AD-14). The tasks are recorded against the delivered code; every AC names i
 > exit 0 — `lock-check` → `sync` → `lint` (ruff + ty clean) → unit 1264 passed,
 > 92.54 % (≥ 85 %) → integration 79 passed, 71.31 % (≥ 70 %) → smoke (`swarmy 0.1.0`,
 > `--help`).
+> **Gate run (2026-12-02, T6.A5 — the session folder beside the config):** `make check`
+> exit 0 — `lock-check` → `sync` → `lint` (ruff + ty clean) → unit 1269 passed,
+> 92.52 % (≥ 85 %; `tests/unit/test_cli_full.py` 35) → integration 79 passed, 71.29 %
+> (≥ 70 %) → smoke (`swarmy 0.1.0`, `--help`). An end-to-end run of
+> `swarmy <cfg>/session.yaml` from an unrelated working directory created
+> `<cfg>/swarmy-session/memory.sqlite` beside the config and nothing in the CWD.
 
 
 ## 11. Dependencies and execution order
@@ -1732,8 +1761,9 @@ P1.1 ─▶ P1.2 ─▶ P1.3 ─▶ P1.4 ─▶ P1.5 ──┐
         nudges/ shell   chat    tabs    gate+docs
         threads                                │
                                                ▼
-        post-M6 addendum (T6.A1–T6.A4, recorded after delivery):
-        goal file · start screen + existing-session dialog · MCP servers · resume guards
+        post-M6 addendum (T6.A1–T6.A5, recorded after delivery):
+        goal file · start screen + existing-session dialog · MCP servers · resume guards ·
+        the session folder beside the config
 ```
 
 ### 11.2. Key cross-dependencies
@@ -1837,7 +1867,7 @@ The mapping of the spec §12.3 phases onto the roadmap phases and the tasks that
 | F1 | Core unit tests are green; the unit gate ≥ 85% in CI (D22); a stub module loads | P1.2–P1.5 | T1.5.5 (stub), T1.5.6 (gate) |
 | F2 | Echo app: out-of-scope is blocked, evidence is written, budgets/masking work; the integration gate ≥ 70% | P2.1–P2.4 | T2.4.2 (scenarios), T2.4.3 (gate) |
 | F3 | The "finding → verification" scenario through events; parallel `task()` with global limits; HITL intercepts destructive, the queue works | P3.1–P3.5 | T3.5.3 (scenario), T3.5.1 (parallelism), T3.3.3 (queue, headless; the decision surface — T4.3.1, RD-6) |
-| — (post-v0.1) | M6 console redesign: the nudge path and the chat-centric console (spec D46/D47, arch AD-11/AD-12/AD-13) | P6.1–P6.5 | T6.1.1–T6.5.4; the post-M6 addendum T6.A1–T6.A4 (session start, MCP servers) |
+| — (post-v0.1) | M6 console redesign: the nudge path and the chat-centric console (spec D46/D47, arch AD-11/AD-12/AD-13) | P6.1–P6.5 | T6.1.1–T6.5.4; the post-M6 addendum T6.A1–T6.A5 (session start, MCP servers, the session folder beside the config) |
 | F4 | A complete session is driven from the TUI without CLI input | P4.1–P4.4 | T4.3.2 |
 | F5 | Demo session: target → endpoints → XSS candidate → verification → tree node | P5.1–P5.3 | T5.3.2 |
 | F6 | `report.md` is generated from the F5 session | P5.4 | T5.4.3 |

@@ -610,3 +610,115 @@ def test_persist_secrets_copies_a_present_config_only(tmp_path: Path) -> None:
     secrets = SecretsConfig(tokens={"api_key": "sk-test-value"})
     cli._persist_secrets(session_dir, secrets)
     assert load_secrets(session_dir / "secrets.yaml") == secrets
+
+
+# ---------------------------------------------------------------------------
+# D51: without --session-dir the session folder is created next to the session
+# config — never relative to the working directory.
+# ---------------------------------------------------------------------------
+
+
+def test_default_session_dir_is_the_config_directory_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``default_session_dir`` = ``<config dir>/swarmy-session``, absolute whatever the CWD."""
+    config = tmp_path / "demo" / "session.yaml"
+    assert cli.default_session_dir(config) == (tmp_path / "demo" / "swarmy-session").resolve()
+    # a relative config path is anchored to the CWD once, here — not when the folder
+    # is created later
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    relative = Path("..") / "demo" / "session.yaml"
+    assert cli.default_session_dir(relative) == (tmp_path / "demo" / "swarmy-session").resolve()
+
+
+def test_fresh_start_without_session_dir_opens_beside_the_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No ``--session-dir``: the folder handed to ``Session.open`` is beside the config.
+
+    The CWD is deliberately a different directory: the previous default (a
+    relative ``swarmy-session``) created the folder there — in the repository
+    root when the config sat in a subdirectory.
+    """
+    (tmp_path / "demo").mkdir()
+    config = _write_minimal_config(tmp_path / "demo" / "session.yaml")
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    opened: list[dict[str, object]] = []
+
+    async def fake_open(**kwargs: object) -> object:
+        opened.append(kwargs)
+        return object()
+
+    async def fake_console(composed: object, *, opening_goal: str | None = None) -> int:
+        return 0
+
+    monkeypatch.setattr("swarmy.core.session.Session.open", staticmethod(fake_open))
+    monkeypatch.setattr(cli, "_run_console", fake_console)
+    assert cli.main([str(config)]) == 0
+    assert len(opened) == 1
+    assert opened[0]["session_dir"] == (tmp_path / "demo" / "swarmy-session").resolve()
+    assert not (cwd / "swarmy-session").exists()
+
+
+def test_explicit_session_dir_overrides_the_config_sibling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--session-dir`` wins over the default beside the config and is passed verbatim."""
+    config = _write_minimal_config(tmp_path / "session.yaml")
+    requested = tmp_path / "sessions" / "scan-1"
+    opened: list[dict[str, object]] = []
+
+    async def fake_open(**kwargs: object) -> object:
+        opened.append(kwargs)
+        return object()
+
+    async def fake_console(composed: object, *, opening_goal: str | None = None) -> int:
+        return 0
+
+    monkeypatch.setattr("swarmy.core.session.Session.open", staticmethod(fake_open))
+    monkeypatch.setattr(cli, "_run_console", fake_console)
+    assert cli.main([str(config), "--session-dir", str(requested)]) == 0
+    assert opened[0]["session_dir"] == requested
+
+
+def test_start_screen_config_gets_the_default_session_dir_beside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The start screen's "new scan" shares the positional path's default (D51)."""
+    (tmp_path / "demo").mkdir()
+    chosen = _write_minimal_config(tmp_path / "demo" / "session.yaml")
+    opened: list[dict[str, object]] = []
+
+    async def fake_home() -> Path | None:
+        return chosen
+
+    async def fake_open(**kwargs: object) -> object:
+        opened.append(kwargs)
+        return object()
+
+    async def fake_console(composed: object, *, opening_goal: str | None = None) -> int:
+        return 0
+
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(sys, "stdout", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(cli, "_run_home", fake_home)
+    monkeypatch.setattr("swarmy.core.session.Session.open", staticmethod(fake_open))
+    monkeypatch.setattr(cli, "_run_console", fake_console)
+    assert cli.main([]) == 0
+    assert len(opened) == 1
+    assert opened[0]["session_dir"] == (tmp_path / "demo" / "swarmy-session").resolve()
+
+
+def test_help_documents_the_session_dir_default(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``--help`` states where the default folder lands (whitespace-normalized: argparse wraps)."""
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--help"])
+    assert exc.value.code == 0
+    out = " ".join(capsys.readouterr().out.split())
+    assert "default: swarmy-session next to the session config" in out

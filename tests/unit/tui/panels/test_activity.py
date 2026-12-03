@@ -21,6 +21,7 @@ from tests.helpers.textual import wait_until
 from textual.app import App, ComposeResult
 from textual.widgets import Button, DataTable, RichLog, Static
 
+from swarmy.core.config import PolicySpec
 from swarmy.events.models import (
     EndpointsDiscoveredPayload,
     EventEnvelope,
@@ -58,6 +59,14 @@ pytestmark = pytest.mark.unit
 #: A local-time stamp: the feed renders ``ts.astimezone()`` (the header clock's
 #: zone), so the expected ``HH:MM:SS`` is pinned in the test's own zone.
 _BASE_TS = datetime(2026, 12, 1, 12, 0, 0).astimezone()
+
+#: Event policies of the console scenarios that publish ``GuardrailBlocked``
+#: feed lines through the real bus. Under the built-in policy such an event
+#: also queues an orchestrator notification, so the runtime runs a step and
+#: repaints the panels mid-scenario — extra renders the dirty-tab assertions
+#: must not race (they measure the console, not the runtime). ``ignore``
+#: keeps the journal → bus → feed path exactly as the console sees it.
+_FEED_POLICIES = [PolicySpec(on="GuardrailBlocked", action="ignore")]
 
 
 def envelope(
@@ -153,6 +162,18 @@ def static_text(widget: Static) -> str:
 def richlog_text(log: RichLog) -> str:
     """The rendered text of a RichLog widget."""
     return "\n".join(strip.text for strip in log.lines)
+
+
+def log_text(log: RichLog) -> str:
+    """The rendered feed with wrapping collapsed to single spaces.
+
+    A ``RichLog`` wraps a line at the widget width, which the layout decides
+    asynchronously (a resize, a slower runner): a phrase such as
+    ``hidden 2`` is then rendered as two strips, and a substring assertion on
+    the raw line list races the width. Collapsing whitespace asserts what the
+    panel showed, not where its window happened to break the line.
+    """
+    return " ".join(richlog_text(log).split())
 
 
 def row_text(table: DataTable, key: str) -> list[str]:
@@ -581,7 +602,7 @@ async def test_hidden_tab_is_not_repainted_and_renders_once_on_activation(
     """AC: an inactive tab is not re-rendered; its activation renders exactly once."""
     from tests.unit.tui.test_app_harness import make_session
 
-    session = await make_session(tmp_path)
+    session = await make_session(tmp_path, policies=_FEED_POLICIES)
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
@@ -613,17 +634,19 @@ async def test_hidden_tab_is_not_repainted_and_renders_once_on_activation(
             )
             assert len(calls) == before  # hidden: no repaint, however many batches
             assert app.state.tabs["panel-activity"].stale is True
-            # activation: exactly one render, the backlog included, the flag cleared
+            # activation: exactly one render, the backlog included, the flag cleared.
+            # ``select_tab`` repaints synchronously, so the count is read before any
+            # await — a batch that is still in flight can only repaint after this line.
             app.select_tab("panel-activity")
-            await pilot.pause()
             assert len(calls) == before + 1
+            await pilot.pause()
             assert app.state.tabs["panel-activity"].stale is False
-            assert "hidden 2" in richlog_text(panel.query_one("#activity-log", RichLog))
+            assert "hidden 2" in log_text(panel.query_one("#activity-log", RichLog))
             # a batch while shown keeps painting as before
             await publish_event(app, "shown 3")
 
             def the_shown_batch_repainted_the_feed() -> bool:
-                return len(calls) > before + 1 and "shown 3" in richlog_text(
+                return len(calls) > before + 1 and "shown 3" in log_text(
                     panel.query_one("#activity-log", RichLog)
                 )
 
@@ -631,7 +654,7 @@ async def test_hidden_tab_is_not_repainted_and_renders_once_on_activation(
                 pilot, the_shown_batch_repainted_the_feed, what="the shown batch repainted the feed"
             )
             assert len(calls) > before + 1
-            assert "shown 3" in richlog_text(panel.query_one("#activity-log", RichLog))
+            assert "shown 3" in log_text(panel.query_one("#activity-log", RichLog))
     finally:
         await session.close()
 
@@ -642,7 +665,7 @@ async def test_relayout_renders_a_newly_shown_stale_tab_once(
     """AC: a resize that brings a hidden tab back renders it once; an up-to-date one is untouched."""
     from tests.unit.tui.test_app_harness import make_session
 
-    session = await make_session(tmp_path)
+    session = await make_session(tmp_path, policies=_FEED_POLICIES)
     app = SwarmyTui(session)
     try:
         async with app.run_test(size=(140, 40)) as pilot:
@@ -684,7 +707,7 @@ async def test_relayout_renders_a_newly_shown_stale_tab_once(
                     app.state.layout_mode == "wide"
                     and len(activity_calls) == before_activity + 1
                     and app.state.tabs["panel-activity"].stale is False
-                    and "while-hidden" in richlog_text(activity.query_one("#activity-log", RichLog))
+                    and "while-hidden" in log_text(activity.query_one("#activity-log", RichLog))
                 )
 
             await wait_until(
@@ -695,6 +718,6 @@ async def test_relayout_renders_a_newly_shown_stale_tab_once(
             assert len(activity_calls) == before_activity + 1
             assert len(chat_calls) == before_chat
             assert app.state.tabs["panel-activity"].stale is False
-            assert "while-hidden" in richlog_text(activity.query_one("#activity-log", RichLog))
+            assert "while-hidden" in log_text(activity.query_one("#activity-log", RichLog))
     finally:
         await session.close()

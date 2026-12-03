@@ -25,7 +25,13 @@ from tests.helpers.sessions import track
 from tests.helpers.textual import wait_until
 from textual.widgets import Button, DataTable, RichLog, Static, Tab, TextArea
 
-from swarmy.core.config import ScopeEntries, SecretsConfig, SessionConfig, TargetConfig
+from swarmy.core.config import (
+    PolicySpec,
+    ScopeEntries,
+    SecretsConfig,
+    SessionConfig,
+    TargetConfig,
+)
 from swarmy.core.session import Session
 from swarmy.memory.models import (
     AttackEdgeDraft,
@@ -136,11 +142,15 @@ async def make_session(
     module_name: str = "probe_mod",
     secrets: SecretsConfig | None = None,
     model: ScriptedChatModel | None = None,
+    policies: list[PolicySpec] | None = None,
 ) -> Session:
     """One composed session with a scripted model and one fixture module.
 
     ``model`` overrides the scripted default (a gated/slow double for the
-    step-in-progress scenarios).
+    step-in-progress scenarios). ``policies`` replaces the built-in event
+    policies — a panel scenario that publishes a ``GuardrailBlocked`` feed
+    event passes ``ignore`` so the runtime does not queue an orchestrator
+    notification (and a step) behind it.
     """
     agents = tmp_path / "agents"
     make_module(
@@ -162,6 +172,7 @@ async def make_session(
         scope=ScopeEntries(ip_subnets=["127.0.0.1/32"], schemes=["http"]),
         agents_dirs=[str(agents)],
         profile="normal",
+        policies=policies if policies is not None else [],
     )
     opened = await Session.open(
         config=config, session_dir=tmp_path / "s", secrets=secrets, model=model_

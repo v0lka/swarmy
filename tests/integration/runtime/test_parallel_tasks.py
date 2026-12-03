@@ -2,15 +2,16 @@
 
 Roadmap T3.5.1 (D19): N parallel ``task()`` calls in one graph step run
 concurrently against the echo app with small limits; the measured in-flight
-peak exceeds 1; the global limiter is never exceeded; every delegation's
-events carry its own ``correlation_id``.
+peak exceeds 1; the two ``/slow`` requests actually overlap at the target;
+the global limiter is never exceeded; every delegation's events carry its
+own ``correlation_id``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -24,6 +25,11 @@ from tests.helpers.agent_modules import crawler_prompt, make_module
 from tests.helpers.fake_models import ScriptedChatModel, final_reply
 
 pytestmark = pytest.mark.integration
+
+#: Duration of one fixture ``/slow`` request. It is the overlap window the two
+#: delegations share: serialized, the second request arrives at least this long
+#: after the first.
+SLOW_MS: Final[int] = 500
 
 
 def _task(description: str, subagent_type: str, call_id: str) -> dict[str, object]:
@@ -80,11 +86,11 @@ async def slow_session(
                 final_reply("both crawls finished"),
             ],
             "crawl_a": [
-                _parallel(_get(f"http://127.0.0.1:{echo_server.port}/slow?ms=250", "ga1")),
+                _parallel(_get(f"http://127.0.0.1:{echo_server.port}/slow?ms={SLOW_MS}", "ga1")),
                 final_reply("crawl A done"),
             ],
             "crawl_b": [
-                _parallel(_get(f"http://127.0.0.1:{echo_server.port}/slow?ms=250", "gb1")),
+                _parallel(_get(f"http://127.0.0.1:{echo_server.port}/slow?ms={SLOW_MS}", "gb1")),
                 final_reply("crawl B done"),
             ],
         },
@@ -101,7 +107,7 @@ class TestParallelTasks:
     """AC: measured concurrency > 1; global limits hold; per-task correlation."""
 
     async def test_parallel_tasks_concurrency_and_correlation(
-        self, slow_session: Session
+        self, slow_session: Session, echo_server: Any
     ) -> None:
         session = slow_session
         limiter = session.limiter
@@ -116,17 +122,25 @@ class TestParallelTasks:
                 await asyncio.sleep(0.005)
 
         poller = asyncio.create_task(poll_peak())
-        started = time.monotonic()
         await session.runtime.run_step("crawl both endpoints in parallel")
-        duration = time.monotonic() - started
         poller.cancel()
 
-        # AC 1: actual concurrency > 1, measured from the session-global limiter
+        # AC 1: actual concurrency > 1, measured from the session-global limiter...
         assert peak_in_flight >= 2, f"in-flight peak was {peak_in_flight}"
-        # two sequential 250ms calls take >= 500ms; concurrency halves the wall
-        assert (
-            duration < 0.9
-        ), f"step took {duration:.2f}s — delegations serialized?"
+        # ...and confirmed at the target itself: concurrent requests arrive
+        # within a fraction of one request's duration, serialized ones only
+        # after the previous one finished (>= SLOW_MS later). The step's wall
+        # time is not used: graph/module startup dominates it on a cold runner
+        # (1.7 s measured on Windows for 0.5 s of target work) and says nothing
+        # about overlap.
+        arrivals = sorted(
+            entry.ts for entry in echo_server.log.entries if entry.target.startswith("/slow")
+        )
+        assert len(arrivals) == 2, f"the target saw {len(arrivals)} /slow requests, expected 2"
+        gap = arrivals[1] - arrivals[0]
+        assert gap < SLOW_MS / 1000 / 2, (
+            f"the /slow requests arrived {gap * 1000:.0f} ms apart — delegations serialized?"
+        )
         # AC 2: the global limiter served exactly the two requests, never more
         assert limiter.budget_used == 2
         max_concurrent = limiter.limits.max_concurrent_requests

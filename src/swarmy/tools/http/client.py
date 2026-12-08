@@ -1,6 +1,8 @@
-"""``SwarmyHttpClient`` — the single network path of a session (arch §6.2, T2.2.2).
+"""``SwarmyHttpClient`` — the ordinary request/response network contour of a session
+(arch §6.2, T2.2.2; the synchronized last-byte burst of ``RaceBurstSender`` — arch §6.2,
+AD-15 — is the second sanctioned contour).
 
-Every network call of the session goes through :meth:`SwarmyHttpClient.request`,
+Every ordinary request of the session goes through :meth:`SwarmyHttpClient.request`,
 which runs the canonical pipeline of arch §6.2 **in order**:
 
 1. **GuardrailPipeline pre-check** (synchronous ``evaluate``) — a deny
@@ -102,11 +104,13 @@ if TYPE_CHECKING:
 #: the injected :class:`ContextProjector` — a superset of the treatment
 #: :func:`swarmy.guardrails.pipeline.tool_args_digest` applies (that one
 #: relies on the projector's injected rules alone). Every ``GuardrailBlocked``
-#: the client journals carries this digest, so a verbatim operator secret can
+#: the client — and the sibling ``RaceBurstSender`` (issue 6 of the race
+#: review) — journals carries this digest, so a verbatim operator secret can
 #: never reach the journal from headers/body/query — independent of how the
 #: session projector was wired. Implemented locally (not imported from
 #: ``guardrails.pipeline``) to keep the arch §2.5 boundary (``tools.*``
-#: imports guardrails *models* only).
+#: imports guardrails *models* only); exported for the burst sibling, which
+#: shares the same boundary.
 def _mask_string_leaves(value: object, secret_values: Mapping[str, str]) -> object:
     """Replace every known secret value inside the string leaves of ``value``."""
     if isinstance(value, str):
@@ -123,7 +127,7 @@ def _mask_string_leaves(value: object, secret_values: Mapping[str, str]) -> obje
     return value
 
 
-def _masked_args_digest(
+def masked_args_digest(
     args: Mapping[str, object],
     projector: ContextProjector,
     secret_values: Mapping[str, str],
@@ -244,7 +248,7 @@ class GetaddrinfoHostResolver:
         return tuple(resolved)
 
 
-class _HostPin:
+class HostPin:
     """First-resolution pin per hostname (F-11: rebinding detection).
 
     The first successful resolution of a hostname is recorded for the
@@ -477,6 +481,7 @@ class SwarmyHttpClient:
         transport: httpx.AsyncBaseTransport | None = None,
         correlation_provider: Callable[[], str] | None = None,
         host_resolver: HostResolver | None = None,
+        host_pin: HostPin | None = None,
     ) -> None:
         """Inject the session perimeter (arch §6.2).
 
@@ -501,6 +506,10 @@ class SwarmyHttpClient:
                 pin table is per-client state and every test-built client
                 would otherwise pin mock-transport hosts against the real
                 resolver.
+            host_pin: the session pin table (F-11, AD-15); the production
+                wiring shares ONE :class:`HostPin` between this client and
+                the ``RaceBurstSender`` so a host is pinned once per session
+                across both network paths. ``None`` creates a private table.
         """
         self._scope = scope
         self._limiter = limiter
@@ -514,7 +523,7 @@ class SwarmyHttpClient:
             correlation_provider if correlation_provider is not None else (lambda: "")
         )
         self._resolver = host_resolver
-        self._host_pin = _HostPin()
+        self._host_pin = host_pin if host_pin is not None else HostPin()
         self._client: httpx.AsyncClient | None = None
 
     async def aclose(self) -> None:
@@ -631,7 +640,7 @@ class SwarmyHttpClient:
         # values explicitly *and* routes through the projector's secret
         # rules — no verbatim secret from headers/body/query can reach the
         # journal, independent of the projector wiring.
-        digest = _masked_args_digest(args, self._projector, self._secret_values)
+        digest = masked_args_digest(args, self._projector, self._secret_values)
 
         # (a) GuardrailPipeline pre-check — strictly before anything touches
         # the network (arch §6.2 order: guardrails → limiter → httpx).
@@ -1071,8 +1080,12 @@ __all__ = [
     "TIMEOUT_RULE_ID",
     "TRANSPORT_RULE_ID",
     "EvidenceSink",
+    "GetaddrinfoHostResolver",
+    "HostPin",
+    "HostResolver",
     "HttpClientEvents",
     "OutboundSecretWarn",
     "SecretValues",
     "SwarmyHttpClient",
+    "masked_args_digest",
 ]

@@ -360,3 +360,19 @@ def test_read_utf8_converts_decode_failure(tmp_path: Path) -> None:
     good = tmp_path / "good.txt"
     good.write_text("ok", encoding="utf-8")
     assert read_utf8(good) == "ok"
+
+
+def test_platform_tools_key_is_optional_and_typed(tmp_path: Path) -> None:
+    """AD-15: ``platform_tools`` is an optional list; unknown keys still fail."""
+    from swarmy.modules.manifest import AgentModuleManifest
+
+    base = AgentModuleManifest(name="m", description="d")
+    assert base.platform_tools == []
+    declared = AgentModuleManifest(name="m", description="d", platform_tools=["http_race"])
+    assert declared.platform_tools == ["http_race"]
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="platform_tools"):
+        AgentModuleManifest(name="m", description="d", platform_tools="http_race")  # type: ignore[arg-type]
+    with pytest.raises(ValidationError, match="platform_toolz"):
+        AgentModuleManifest(name="m", description="d", platform_toolz=["http_race"])  # type: ignore[call-arg]

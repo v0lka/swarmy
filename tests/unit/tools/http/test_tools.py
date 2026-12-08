@@ -143,21 +143,29 @@ async def test_duplicate_registration_fails_fast(make_client: ClientFactory, mak
 async def test_platform_http_tool_sets_move_together(
     make_client: ClientFactory, make_transport: TransportFactory
 ) -> None:
-    """Issue #16 guard: the platform HTTP tool-name sets stay identical.
+    """Issue #16 + race-review issue 15 guard: the network tool-name sets stay aligned.
 
-    ``engine_rules._HTTP_TOOL_NAMES`` (layer 2), ``invariants.PLATFORM_HTTP_TOOLS``
-    (layer 1) and the real tools built by ``make_http_tools`` must name exactly
-    the same set — a future wrapper added to one set only would leave the
-    engine rules silently not applying to it while the platform-http invariant
-    denies it (an inconsistent perimeter).
+    ``invariants.PLATFORM_HTTP_TOOLS`` (layer 1, the four named wrappers) and
+    the real tools built by ``make_http_tools`` must name exactly the same
+    set; the engine rules (layer 2) are *derived* from the shared
+    ``PLATFORM_NETWORK_TOOLS`` constant (which adds the burst ``http_race``),
+    and every shipped rule must cover every network tool — a wrapper or
+    opt-in added to one set only would leave the engine rules silently not
+    applying to it while the platform-http invariant denies it (an
+    inconsistent perimeter).
     """
-    from swarmy.guardrails.engine_rules import _HTTP_TOOL_NAMES
-    from swarmy.guardrails.invariants import PLATFORM_HTTP_TOOLS
+    from swarmy.guardrails.engine_rules import default_engine_rules
+    from swarmy.guardrails.invariants import PLATFORM_HTTP_TOOLS, PLATFORM_NETWORK_TOOLS
     from swarmy.tools.http.tools import _RISK_BY_TOOL, make_http_tools
 
     calls: list[httpx.Request] = []
     client = make_client(transport=make_transport({}, calls))
     tools = make_http_tools(client)
-    assert frozenset(_HTTP_TOOL_NAMES) == PLATFORM_HTTP_TOOLS
-    assert frozenset(_HTTP_TOOL_NAMES) == frozenset(tools)
-    assert frozenset(_HTTP_TOOL_NAMES) == frozenset(_RISK_BY_TOOL)
+    assert PLATFORM_HTTP_TOOLS == frozenset(tools)
+    assert PLATFORM_HTTP_TOOLS == frozenset(_RISK_BY_TOOL)
+    assert "http_race" in PLATFORM_NETWORK_TOOLS
+    assert PLATFORM_NETWORK_TOOLS > PLATFORM_HTTP_TOOLS
+    for rule in default_engine_rules():
+        assert set(rule.applies_to) >= PLATFORM_NETWORK_TOOLS, (
+            f"engine rule {rule.id} does not cover the platform network set"
+        )

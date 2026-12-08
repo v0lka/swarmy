@@ -26,6 +26,8 @@ import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Final, Literal, get_type_hints
 
+from pydantic import BaseModel
+
 from swarmy.events import JsonValue  # noqa: TC001 - runtime: tool-call schema
 from swarmy.memory.models import (
     AttackEdgeDraft,
@@ -43,8 +45,6 @@ from swarmy.memory.models import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
-
-    from pydantic import BaseModel
 
     from swarmy.events import EmitEventTool
     from swarmy.memory.models import Finding
@@ -322,7 +322,8 @@ def make_memory_tools(
         ``FindingCandidate``.
 
         Args:
-            type: finding category: ``xss``, ``sqli`` or ``auth``.
+            type: finding category — one of ``xss``, ``sqli``, ``auth`` or
+                ``race`` (the ``FindingType`` enum is the source of truth).
             severity: one of ``critical``, ``high``, ``medium``, ``low``,
                 ``info`` — mandatory for every finding.
             title: short human-readable headline.
@@ -637,6 +638,17 @@ def substitute_secret_args(value: object, secrets: Mapping[str, str]) -> object:
         if "<masked:" not in value:
             return value
         return substitute_secret_references(value, secrets)
+    if isinstance(value, BaseModel):
+        # Typed tool arguments (e.g. an ``http_race`` group element) arrive
+        # as pydantic instances after L0 schema validation; their string
+        # leaves must be resolved exactly like plain dict values so a
+        # per-element ``<masked:name>`` reference reaches the network call
+        # resolved (AD-15 multi-session groups).
+        updates = {
+            name: substitute_secret_args(getattr(value, name), secrets)
+            for name in type(value).model_fields
+        }
+        return value.model_copy(update=updates)
     if isinstance(value, Mapping):
         return {key: substitute_secret_args(item, secrets) for key, item in value.items()}
     if isinstance(value, list):

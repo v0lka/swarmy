@@ -204,8 +204,12 @@ async def test_emit_of_undeclared_type_is_a_tool_error(
 ) -> None:
     """AC (T1.5.4): emitting an undeclared type fails as a tool error, appends nothing."""
     emit, reader, _bus = emit_env
+    # ``FindingVerified`` is a registry built-in that is *not* platform-only
+    # and not in this module's declared set — the pure allowlist rejection
+    # (a platform-only type such as ``TargetSet`` is rejected earlier, by
+    # the issue-27 platform-only rule, with its own message).
     with pytest.raises(ValueError, match="not declared in this agent's manifest") as excinfo:
-        await emit("TargetSet", {"target_id": 1, "base_url": "http://example.com"})
+        await emit("FindingVerified", {"finding_id": 1})
     message = str(excinfo.value)
     assert "declared: FindingCandidate" in message
     assert "arch §8.4" in message

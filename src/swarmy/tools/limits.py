@@ -37,6 +37,25 @@ from pydantic import BaseModel, ConfigDict, Field
 #: The rule id of the budget-exhaustion denial (arch §6.4, roadmap T2.1.2).
 BUDGET_RULE_ID: Final[str] = "invariant:budget"
 
+#: The rule id of a burst-group size denial (arch §6.4, AD-15): a group
+#: outside ``2 ≤ n ≤ 30`` — or above the session ``max_concurrent_requests``
+#: (a bigger group could never hold its permits) — is refused pre-connect.
+BURST_SIZE_RULE_ID: Final[str] = "invariant:burst-size"
+
+#: The rule id of the per-session burst-group cap (arch §6.4, AD-15): a
+#: runaway module cannot burn the whole request budget in gated bursts.
+BURST_GROUP_RULE_ID: Final[str] = "invariant:burst-groups"
+
+#: Smallest and largest synchronized group ``http_race`` accepts (RC-13).
+#: Two requests are the minimal proof of a collision; 30 is the
+#: Turbo Intruder / WSA scale beyond which server-side jitter dominates.
+MIN_BURST_REQUESTS: Final[int] = 2
+MAX_BURST_REQUESTS: Final[int] = 30
+
+#: Burst groups one session may execute (RC-13). The counter lives in the
+#: limiter so the cap is session-global across all delegations.
+MAX_BURST_GROUPS_PER_SESSION: Final[int] = 10
+
 
 class ResourceLimits(BaseModel):
     """The ``limits`` section of the session config (arch §12.1, §6.4).
@@ -82,6 +101,22 @@ class BudgetExhausted(Exception):
         self.reason = reason
 
 
+class BurstRefused(Exception):
+    """A synchronized burst group was refused before any state changed.
+
+    Raised by :meth:`ResourceLimiter.acquire_burst` on the burst-size and
+    burst-group caps (arch §6.4, AD-15); the ``http_race`` tool wrapper
+    renders the reason as agent feedback text (spec §8.5). The budget
+    refusal reuses :class:`BudgetExhausted` — one spelling per semantic rule.
+    """
+
+    def __init__(self, rule_id: str, reason: str) -> None:
+        """Build the refusal from its rule id and agent-facing reason."""
+        super().__init__(f"{rule_id}: {reason}")
+        self.rule_id = rule_id
+        self.reason = reason
+
+
 class _HostRateBucket:
     """Token bucket of one host: strict spacing of request starts.
 
@@ -112,6 +147,18 @@ class _HostRateBucket:
                     return
             await asyncio.sleep(delay)
 
+    def defer_from_now(self) -> None:
+        """Push the next start slot at least one interval past ``now``.
+
+        The post-burst spacing of :meth:`ResourceLimiter.acquire_burst`
+        (arch §6.4, RC-3): the next request from *any* agent waits a full
+        interval after the burst actually flew. Assignment is atomic with
+        respect to the event loop (no ``await`` here); ``max`` preserves a
+        later slot a concurrent waiter may already hold.
+        """
+        loop = asyncio.get_running_loop()
+        self._next_slot_at = max(self._next_slot_at, loop.time() + self._interval)
+
 
 class ResourceLimiter:
     """Session-global limiter behind every platform HTTP call (arch §6.4).
@@ -122,7 +169,14 @@ class ResourceLimiter:
     touches the bus, the journal, or the memory store.
     """
 
-    __slots__ = ("_buckets", "_budget_used", "_in_flight", "_limits", "_semaphore")
+    __slots__ = (
+        "_buckets",
+        "_budget_used",
+        "_burst_groups_used",
+        "_in_flight",
+        "_limits",
+        "_semaphore",
+    )
 
     def __init__(self, limits: ResourceLimits) -> None:
         """Bind the config and create the session-wide primitives."""
@@ -131,6 +185,7 @@ class ResourceLimiter:
         self._buckets: dict[str, _HostRateBucket] = {}
         self._budget_used = 0
         self._in_flight = 0
+        self._burst_groups_used = 0
 
     # ---- introspection (invariant pre-checks, client wiring, tests) ----
 
@@ -158,6 +213,11 @@ class ResourceLimiter:
     def requests_in_flight(self) -> int:
         """Requests currently holding the global semaphore."""
         return self._in_flight
+
+    @property
+    def burst_groups_used(self) -> int:
+        """Synchronized burst groups executed (or in flight) this session."""
+        return self._burst_groups_used
 
     def budget_block_reason(self) -> str | None:
         """The ``invariant:budget`` denial reason, or ``None`` while budget lasts.
@@ -194,6 +254,34 @@ class ResourceLimiter:
             The async context manager yielding a :class:`LimitLease`.
         """
         return Acquire(self, host, method)
+
+    def acquire_burst(self, host: str, method: str, count: int) -> BurstAcquire:
+        """Acquire one synchronized-burst group slot (arch §6.4, AD-15).
+
+        The sanctioned, bounded exception to the strict per-host spacing
+        (RC-3): a whole ``http_race`` group is ONE start event — the budget
+        is consumed ``count`` times atomically, ``count`` semaphore permits
+        are held (so the summed swarm concurrency still never exceeds
+        ``max_concurrent_requests``), and the group takes a single rate
+        slot. Every refusal is fail-fast and state-preserving.
+
+        Args:
+            host: the burst host (rate-bucket key; one group = one host).
+            method: the HTTP method (diagnostics on the lease).
+            count: number of requests in the group (``2 ≤ count ≤ 30`` and
+                not above the session concurrency ceiling).
+
+        Returns:
+            The async context manager yielding the :class:`BurstAcquire`
+            (``.lease`` carries the host/method).
+
+        Raises:
+            BurstRefused: on the burst-size (:data:`BURST_SIZE_RULE_ID`) or
+                burst-group (:data:`BURST_GROUP_RULE_ID`) caps.
+            BudgetExhausted: when the group does not fit the remaining
+                budget (:data:`BUDGET_RULE_ID`).
+        """
+        return BurstAcquire(self, host, method, count)
 
     # ---- internals shared with Acquire (same module, one lifecycle) ----
 
@@ -254,10 +342,147 @@ class Acquire:
             self._limiter._semaphore.release()
 
 
+class BurstAcquire:
+    """Async context manager of one synchronized burst group (arch §6.4, AD-15).
+
+    Bookkeeping mirrors :class:`Acquire`, scaled by ``count``: the budget is
+    charged for the whole group before any wait, the semaphore is held for
+    ``count`` permits and the rate bucket is entered once. A cancellation or
+    failure **before** :meth:`mark_released` refunds everything (no request
+    flew); after the release the budget stays spent — the requests did fly —
+    and only the semaphore/in-flight bookkeeping is unwound.
+    """
+
+    __slots__ = ("_count", "_entered", "_lease", "_limiter", "_released")
+
+    def __init__(self, limiter: ResourceLimiter, host: str, method: str, count: int) -> None:
+        """Bind limiter, target and group size; nothing runs until ``__aenter__``."""
+        self._limiter = limiter
+        self._lease = LimitLease(host=host.strip().lower(), method=method.upper())
+        self._count = count
+        self._entered = False
+        self._released = False
+
+    @property
+    def lease(self) -> LimitLease:
+        """The host/method lease of the group (diagnostics)."""
+        return self._lease
+
+    @property
+    def count(self) -> int:
+        """Group size the acquisition covers."""
+        return self._count
+
+    @property
+    def released(self) -> bool:
+        """True once the sender marked the synchronized release."""
+        return self._released
+
+    async def __aenter__(self) -> BurstAcquire:
+        """Validate, consume budget, then take the permits and one rate slot."""
+        limiter = self._limiter
+        count = self._count
+        if count < MIN_BURST_REQUESTS or count > MAX_BURST_REQUESTS:
+            raise BurstRefused(
+                BURST_SIZE_RULE_ID,
+                f"a burst group must hold {MIN_BURST_REQUESTS}..{MAX_BURST_REQUESTS} "
+                f"requests, got {count}; no connection was opened",
+            )
+        if count > limiter._limits.max_concurrent_requests:
+            raise BurstRefused(
+                BURST_SIZE_RULE_ID,
+                f"a burst group of {count} exceeds the session max_concurrent_requests "
+                f"({limiter._limits.max_concurrent_requests}); the group could never "
+                "hold its permits and the configured swarm pressure would be exceeded — "
+                "shrink the group",
+            )
+        if count > limiter.budget_remaining:
+            reason = limiter.budget_block_reason()
+            raise BudgetExhausted(
+                reason
+                if reason is not None
+                else (
+                    f"{BUDGET_RULE_ID}: a burst group of {count} exceeds the remaining "
+                    f"session budget ({limiter.budget_remaining} requests); no request "
+                    "was started"
+                )
+            )
+        if limiter._burst_groups_used >= MAX_BURST_GROUPS_PER_SESSION:
+            raise BurstRefused(
+                BURST_GROUP_RULE_ID,
+                f"the session burst-group cap ({MAX_BURST_GROUPS_PER_SESSION}) is "
+                "reached; no further synchronized group will be executed this session",
+            )
+        # Atomic admission (issue 42 of the race review): the group counter is
+        # checked and reserved in the same no-await block as the budget
+        # charge, so two concurrent ``acquire_burst`` calls can never both
+        # observe the pre-increment value and exceed the cap while one waits
+        # on the semaphore or the rate slot.
+        limiter._budget_used += count  # atomic: no await between check and decrement
+        limiter._burst_groups_used += 1
+        acquired = 0
+        in_flight_added = False
+        try:
+            while acquired < count:
+                await limiter._semaphore.acquire()
+                acquired += 1
+            limiter._in_flight += count
+            in_flight_added = True
+            await limiter._bucket_for(self._lease.host).wait_slot()
+        except BaseException:
+            if in_flight_added:
+                limiter._in_flight -= count
+            for _ in range(acquired):
+                limiter._semaphore.release()
+            limiter._budget_used -= count
+            limiter._burst_groups_used -= 1
+            raise
+        self._entered = True
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        """Release the permits; refund the group when nothing flew."""
+        if not self._entered:
+            return
+        self._entered = False
+        limiter = self._limiter
+        limiter._in_flight -= self._count
+        for _ in range(self._count):
+            limiter._semaphore.release()
+        if not self._released:
+            # Cancelled/failed before the release: no byte left the client —
+            # the group is refunded in full (Acquire semantics, scaled).
+            limiter._budget_used -= self._count
+            limiter._burst_groups_used -= 1
+
+    def mark_released(self) -> None:
+        """Record the release barrier; post-burst spacing starts here.
+
+        Called by :class:`~swarmy.tools.http.race.RaceBurstSender`
+        immediately *before* awaiting the release gather (issue 4: elements
+        start writing their withheld bytes right behind the barrier, so a
+        later interruption must not refund the group; arch §6.4, RC-3): the
+        host bucket's next slot moves at least one interval past the barrier
+        entry, so no agent hammers the target right after a burst — on the
+        interrupted path too. Idempotent.
+        """
+        if self._released:
+            return
+        self._released = True
+        self._limiter._bucket_for(self._lease.host).defer_from_now()
+
+
 __all__ = [
     "BUDGET_RULE_ID",
+    "BURST_GROUP_RULE_ID",
+    "BURST_SIZE_RULE_ID",
+    "MAX_BURST_GROUPS_PER_SESSION",
+    "MAX_BURST_REQUESTS",
+    "MIN_BURST_REQUESTS",
     "Acquire",
     "BudgetExhausted",
+    "BurstAcquire",
+    "BurstRefused",
     "LimitLease",
     "ResourceLimiter",
     "ResourceLimits",

@@ -2,9 +2,9 @@
 
 - **Version:** 0.1
 - **Date:** 2026-11-25
-- **Basis:** [spec.md](spec.md) v0.6-draft (principles P1–P5, decisions D1–D51,
+- **Basis:** [spec.md](spec.md) v0.7-draft (principles P1–P5, decisions D1–D52,
   phases F0–F6 §12.3) and [architecture.md](architecture.md) v0.1-draft
-  (components §2.3, decisions AD-1–AD-14, invariants §16, anti-patterns §17,
+  (components §2.3, decisions AD-1–AD-15, invariants §16, anti-patterns §17,
   tracing §18)
 - **Status:** working planning document. Hierarchy: **milestone → phase →
   atomic task** (What/Where/How/Acceptance Criteria)
@@ -51,6 +51,7 @@
 | **M4 Operator console** | P4.1–P4.4 | F4 | TUI: the v0.1 panel set (the layout is redesigned in M6), chat, HITL approvals, attack trees | The full session is driven from the TUI without CLI input | 11 |
 | **M5 Reference swarm and release** | P5.1–P5.5 | F5, F6 | Built-in `crawler` and `xss-detector` modules, minimal attack trees, demo session, report, v0.1 release | F5 demo session; `report.md` is generated from the F5 session; v0.1 acceptance (installation from git, D17) | 12 |
 | **M6 Console redesign** (post-v0.1) | P6.1–P6.5 + the post-M6 addendum (T6.A1–T6.A5) | — (spec D46/D47, D41/D48–D51, arch AD-11/AD-12/AD-13/AD-14) | Chat-centric console: the nudge path, thread reads, design tokens, two layout regimes, the full context window with agent chips, 7+1 tabs, the pinned HITL card, `f1`; the import-rule gate restored | A nudge reaches a running subagent; the console relayouts without losing state; the gate is green; the documents match; the addendum's session-start and MCP tasks are delivered; the session folder lands beside its config | 25 (20 of P6.1–P6.5 + the T6.A1–T6.A5 addendum) |
+| **M7 Race detection** (post-v0.1) | T6.B1–T6.B3 | — (spec D52, arch AD-15) | Synchronized burst primitive + opt-in contract + the `race-detector` module | A burst runs under the limiter with last-byte sync; `http_race` is opt-in and gated in every profile; the module loads with no engine change; the gate is green | 3 |
 
 Milestones depend linearly (phase composition and exact dependencies are in §11):
 
@@ -282,7 +283,7 @@ Inherits the F0 and F1 criteria (spec §12.3):
 #### T1.3.1 — Envelope, payload models, registry (`events/models.py`)
 - **What:** `EventEnvelope`, `EventSource`, payload models of the v0.1 taxonomy and `EventRegistry`.
 - **Where:** `src/swarmy/events/models.py`.
-- **How:** envelope per arch §5.1: `id` (journal PK), `ts` (UTC), `type`, `source` (platform/orchestrator/module), `source_detail`, `correlation_id` ("" outside chains), `payload` (a typed model); payload models of all 13 §5.5 types (TargetSet, ScopeChanged, EndpointsDiscovered, EndpointUpdated, FindingCandidate, FindingVerified, FindingRejected, AttackTreeUpdated, GuardrailBlocked, TaskRequested, TaskCompleted, OperatorMessage, OperatorDecision) — domain entity identifiers + sanitized digests, no nested domain objects (arch §4.1); `EventRegistry.register/lookup` — the single place for "type name → payload class"; the built-ins are registered on package import. *(v0.1 note: the taxonomy has a 14th built-in type — `OutboundSecretWarn`, added after M2, see D27 in spec §13 — and a 15th since M6 — `SubagentNudged`, D47; `events/models.py` `_BUILTINS` and the registry test pin all 15 names, so "all 13 types" below reads as the 13 original names being registered. The criteria fix the state as of M2.)*
+- **How:** envelope per arch §5.1: `id` (journal PK), `ts` (UTC), `type`, `source` (platform/orchestrator/module), `source_detail`, `correlation_id` ("" outside chains), `payload` (a typed model); payload models of all 13 §5.5 types (TargetSet, ScopeChanged, EndpointsDiscovered, EndpointUpdated, FindingCandidate, FindingVerified, FindingRejected, AttackTreeUpdated, GuardrailBlocked, TaskRequested, TaskCompleted, OperatorMessage, OperatorDecision) — domain entity identifiers + sanitized digests, no nested domain objects (arch §4.1); `EventRegistry.register/lookup` — the single place for "type name → payload class"; the built-ins are registered on package import. *(v0.1 note: the taxonomy has a 14th built-in type — `OutboundSecretWarn`, added after M2, see D27 in spec §13 — and a 15th since M6 — `SubagentNudged`, D47 — and a 16th since M7 — `RaceBurstExecuted`, D52; `events/models.py` `_BUILTINS` and the registry test pin all 16 names, so "all 13 types" below reads as the 13 original names being registered. The criteria fix the state as of M2.)*
 - **Acceptance criteria:**
   - [x] the registry contains all 13 types; each has a payload class (test)
   - [x] payload models contain no nested domain models (architectural test)
@@ -1733,6 +1734,87 @@ against the delivered code; every AC names its test.
 > `<cfg>/swarmy-session/memory.sqlite` beside the config and nothing in the CWD.
 
 
+## 10A. Race-condition detection — "burst primitive + race-detector" (post-v0.1, D52)
+
+**Composition:** T6.B1 the synchronized burst primitive · T6.B2 the opt-in
+`platform_tools` contract · T6.B3 the `race-detector` module.
+**Basis:** the design brief `docs/development/rc-agent-disdoc.md` (research session on
+blackbox race-condition detection: Kettle/PortSwigger canon, WSA methodology); spec D52,
+arch AD-15; the tasks are sized as three reviewable PRs (AGENTS.md: one task = one PR),
+each ending with a full `make check`.
+
+#### T6.B1 — Synchronized burst primitive (`tools/http/race.py`)
+- **What:** `RaceRequest`/`RaceOutcomeRecord`/`RaceBurstRecord` models, the
+  `RaceBurstSender` (N pre-established connections, last-byte sync, header projection,
+  per-request evidence), `ResourceLimiter.acquire_burst`, the `http_race` platform tool
+  (`verify` class) registered at composition, `FindingType.RACE`, the
+  `RaceBurstExecuted` built-in event, and the composition wiring of the session (shared
+  `HostPin`/`HostResolver`, `RaceBurstEvents` adapter).
+- **Where:** `src/swarmy/tools/http/{models,race,client}.py`, `src/swarmy/tools/limits.py`,
+  `src/swarmy/core/session.py`, `src/swarmy/events/models.py`,
+  `src/swarmy/memory/models.py`, `src/swarmy/guardrails/invariants.py`,
+  `tests/unit/tools/http/test_race.py`, `tests/unit/tools/test_limits.py`,
+  `tests/integration/http/test_race_burst.py`.
+- **How:** the sender mirrors the client's pre-connect order per element (pipeline incl.
+  the scope invariant → body cap → hygiene → `acquire_burst` → connect); group bounds
+  `2 ≤ n ≤ 30` and `n ≤ max_concurrent_requests`, one rate slot per group, post-release
+  spacing; redirects never followed; raw traffic per request through the shared
+  evidence sink; the envelope carries projected previews + `release_jitter_ms` /
+  `completion_order`; one `RaceBurstExecuted` platform event per burst.
+- **Acceptance criteria:**
+  - [x] the server-side test proves the withheld last byte arrives only after the release barrier, and the release jitter stays bounded
+  - [x] `acquire_burst` charges the budget ×n, holds n permits, takes one rate slot, refunds a pre-release failure and enforces `invariant:burst-size` / `invariant:burst-groups` / `invariant:budget`
+  - [x] an out-of-scope element denies the group before any connection is opened (invariant 1) and journals `GuardrailBlocked`
+  - [x] each burst element produces its own evidence unit; one `RaceBurstExecuted` platform event is journaled
+  - [x] `http_race` is registered with risk class `verify`; the orchestrator toolset never contains it
+  - [x] `FindingType.RACE` round-trips through `FindingDraft` and `FindingCandidatePayload`
+
+#### T6.B2 — Opt-in `platform_tools` contract (manifest + loader)
+- **What:** the optional `platform_tools` frontmatter key, `OPT_IN_PLATFORM_TOOLS`, the
+  fail-fast load validation (unknown / non-opt-in / duplicate entries), the
+  first-occurrence-per-name platform-tool registration, the extended
+  `PlatformToolsetFactory` signature, the `bind_secret_substitution` deep resolution of
+  typed tool arguments, and the `http_preview` budget class of `http_race`.
+- **Where:** `src/swarmy/modules/{manifest,loader}.py`, `src/swarmy/core/session.py`,
+  `src/swarmy/tools/platform.py`, `tests/unit/modules/{test_manifest,test_loader}.py`.
+- **How:** `extra="forbid"` stays; the key defaults to `[]`; only `OPT_IN_PLATFORM_TOOLS`
+  names pass; `interrupt_on` naming an undeclared opt-in tool fails with the existing
+  F-4 problem; registration collects the first occurrence per name and skips
+  platform-owned names the composition already registered.
+- **Acceptance criteria:**
+  - [x] a manifest with `platform_tools: [http_race]` receives the tool and its gate matrix; a non-declaring module does not
+  - [x] unknown, non-opt-in and duplicate entries are aggregated load problems (fail-fast)
+  - [x] two declaring modules register the opt-in tool exactly once; a platform-owned pre-registration is not duplicated
+  - [x] `<masked:name>` references resolve per element of a burst group (multi-session groups)
+
+#### T6.B3 — The `race-detector` module (`agents/race-detector/`)
+- **What:** the built-in subagent module — manifest and system prompt (Predict → Probe →
+  Prove, four class playbooks, stopping criteria) and the passive
+  `diff_group_responses` tool; the module's unit tests and the module-level integration
+  checks (opt-in issuance, non-declaring isolation, the `yolo` gate).
+- **Where:** `agents/race-detector/{AGENT.md,tools/diff.py}`,
+  `tests/unit/agents/test_race_detector.py`, `tests/unit/agents/test_builtin_modules.py`.
+- **How:** zero engine changes (invariant 8); `interrupt_on: {http_race: true}` gates the
+  burst in every profile; the diff tool parses the envelopes with local pydantic models
+  (nothing from swarmy but `RiskClass`) and never raises on malformed input; the
+  `.agents/skills/create-swarmy-agent/scripts/check_module.py` dry run is part of the DoD.
+- **Acceptance criteria:**
+  - [x] `check_module.py agents/race-detector` prints OK
+  - [x] the module declares `http_race` opt-in, `interrupt_on: {http_race: true}` and one passive tool (its `FindingCandidate(type=race)` rows are published by the platform through `memory_save_finding` — the manifest declares no `events`, which is the shipped shape after the platform-only event semantics of the review round 9)
+  - [x] the diff tool reports status/body/timing/completion clues and returns a typed error on a malformed envelope
+  - [x] the module loads with no engine change; crawler/xss-detector keep their toolsets unchanged
+
+> **Gate run (2026-12-08, M7/D52 — race detection):** ruff (`src`/`tests`/`agents`) +
+> `ty` clean → unit 1407 passed, 93.60 % (≥ 85 %) → integration 86 passed, the ≥ 70 %
+> gate reached → smoke (`swarmy 0.1.0`, `--help`); `check_module.py agents/race-detector`
+> prints OK (opt-in `http_race`, gate `http_race: true`, one passive tool). The D52
+> doc-sync (E9) landed in spec/architecture/roadmap (D52/AD-15, the 16th event type,
+> `Version: 0.7-draft`), AGENTS/SECURITY (the invariant-1 wording), both operator
+> guides (§7, §9.6/§9.7, §11, §12.3, §15.1), the root README, the scaffold skill and
+> `tests/unit/test_docs.py` — the doc-mirror drift guards.
+
+---
+
 ## 11. Dependencies and execution order
 
 ### 11.1. Phase graph
@@ -1884,4 +1966,4 @@ Release acceptance (closed in T5.5.2):
 
 ---
 
-*Sources: [spec.md](spec.md) v0.6-draft · [architecture.md](architecture.md) v0.1-draft. The document is maintained together with the code: a divergence of the implementation from spec/architecture/roadmap is a defect.*
+*Sources: [spec.md](spec.md) v0.7-draft · [architecture.md](architecture.md) v0.1-draft. The document is maintained together with the code: a divergence of the implementation from spec/architecture/roadmap is a defect.*

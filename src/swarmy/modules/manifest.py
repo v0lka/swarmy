@@ -160,6 +160,7 @@ class AgentModuleManifest(BaseModel):
     mode: Literal["isolated", "fork"] = "isolated"  # ← arch §8.2 (default isolated)
     interrupt_on: dict[str, bool] = Field(default_factory=dict)  # ← arch §8.2 (per-tool gates)
     events: list[str] = Field(default_factory=list)  # checked vs EventRegistry (arch §8.4)
+    platform_tools: list[str] = Field(default_factory=list)  # opt-in tools (arch §8.2, AD-15)
     guardrails: str = "./guardrails.yaml"  # ← arch §8.2 (default per §8.2)
     result: str | None = None  # AD-3: "<module>/tools/result.py:Class" → response_format
 

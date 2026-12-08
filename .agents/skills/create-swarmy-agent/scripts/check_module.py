@@ -56,7 +56,9 @@ PLATFORM_TOOL_NAMES: Final[tuple[str, ...]] = (
 
 
 def _stub_platform_toolset(
-    module_name: str, declared_event_types: frozenset[str]
+    module_name: str,
+    declared_event_types: frozenset[str],
+    declared_platform_tools: frozenset[str] = frozenset(),
 ) -> dict[str, Callable[..., object]]:
     """Inert platform toolset with the production names (the loader reads names only)."""
 
@@ -66,6 +68,8 @@ def _stub_platform_toolset(
     toolset: dict[str, Callable[..., object]] = dict.fromkeys(PLATFORM_TOOL_NAMES, stub)
     if declared_event_types:
         toolset["emit_event"] = stub
+    for tool_name in declared_platform_tools:
+        toolset[tool_name] = stub
     return toolset
 
 
@@ -87,6 +91,7 @@ def _describe(module: LoadedModule, profile: str) -> None:
     )
     print(f"  own tools:   {own or '-'}")
     print(f"  events:      {', '.join(module.manifest.events) or '-'}")
+    print(f"  platform_tools: {', '.join(module.manifest.platform_tools) or '-'}")
     rules = (
         ", ".join(rule.id for rule in module.guardrails.rules)
         if module.guardrails is not None

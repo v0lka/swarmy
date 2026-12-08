@@ -2,7 +2,7 @@
 
 Read this file in Phase 5 (writing the files). Fill every `<placeholder>`; never
 leave one in delivered output. The skeletons mirror the built-in
-`agents/crawler` and `agents/xss-detector` modules.
+`agents/crawler`, `agents/xss-detector` and `agents/race-detector` modules.
 
 ## `AGENT.md` — passive module (recon / fingerprinting / parsing)
 
@@ -81,6 +81,24 @@ memory.
 
 Finish with a short summary: <parameters probed, findings recorded, skips>.
 ```
+
+## `AGENT.md` frontmatter — the `http_race` opt-in (verify-class platform tool)
+
+A module that needs the synchronized burst (`http_race`, AD-15) opts in
+through `platform_tools` **and** declares its gate — the loader fails the
+load when a profile-ungated verify-class tool has no `interrupt_on` entry:
+
+```yaml
+platform_tools:
+  - http_race
+interrupt_on:
+  http_race: true    # required: the burst is operator-approved in every profile
+```
+
+The tool joins only the declaring module's toolset (never the
+orchestrator's); unknown or duplicate `platform_tools` entries fail the
+load. Secrets ride per element as `<masked:secret-name>` references in
+`headers`/`query`/`body` — see the `http_race` tool docstring.
 
 ## `tools/<topic>.py` — tool file
 
@@ -236,17 +254,25 @@ PLATFORM_TOOLS: tuple[str, ...] = (
     "memory_save_finding", "memory_link_attack_node", "memory_add_fact",
     "memory_add_note", "update_finding_status", "session_info",
 )
+# `http_race` never joins this base list: it is opt-in (AD-15) and reaches a
+# module's toolset only through `declared_platform_tools` below.
 
 
 def _stub_platform_toolset(
-    module_name: str, declared_events: frozenset[str]
+    module_name: str,
+    declared_events: frozenset[str],
+    declared_platform_tools: frozenset[str] = frozenset(),
 ) -> dict[str, Callable[..., object]]:
+    # The loader always passes three arguments (PlatformToolsetFactory in
+    # swarmy/modules/loader.py): a two-argument stub dies with TypeError.
     def stub(**kwargs: object) -> str:
         return "{}"
 
     toolset: dict[str, Callable[..., object]] = dict.fromkeys(PLATFORM_TOOLS, stub)
     if declared_events:
         toolset["emit_event"] = stub
+    for tool_name in declared_platform_tools:
+        toolset[tool_name] = stub
     return toolset
 
 
@@ -263,8 +289,15 @@ class TestContract:
         assert set(module.tools) == {"<tool_a>", "<tool_b>"}
         assert all(risk_class_of(fn) is RiskClass.PASSIVE for fn in module.tools.values())
         assert module.manifest.events == ["<CustomEvent>"]
+        assert module.manifest.platform_tools == []  # ["http_race"] when the module opts in
         assert module.guardrails is not None
         assert [rule.id for rule in module.guardrails.rules] == ["only-get"]
+
+    def test_opt_in_platform_tool_carries_its_gate(self) -> None:
+        # Only for modules declaring `platform_tools: [http_race]`: the
+        # verify-class opt-in must be gated in every profile (add-only).
+        module = _registry().get("<module-name>")
+        assert module.subagent["interrupt_on"]["http_race"] is True
 
 
 class TestTools:

@@ -26,6 +26,7 @@ Only ``kind="http_request_response"`` is produced in v0.1 — the other
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, Protocol
 
@@ -132,6 +133,51 @@ class EvidenceRecorder:
             The created ``Evidence`` record — its ``id`` becomes the
             ``ResponseRecord.evidence_id`` of the call.
         """
+        # The file writes are off the event loop (issue 37 of the race
+        # review): the burst's concurrent read gather awaits this recorder
+        # per element, and a synchronous multi-hundred-KB write on the loop
+        # stalls every other element's socket read — inflating exactly the
+        # timings the race detector measures. The pointer row stays on the
+        # async store (aiosqlite).
+        paths = await asyncio.to_thread(
+            self._write_unit,
+            request_head,
+            request_body,
+            request_id,
+            include_response,
+            response_head,
+            response_body,
+            response_truncated,
+            response_dropped_bytes,
+            hops,
+        )
+        metadata = {
+            "ts": datetime.now(UTC).isoformat(),
+            "tool": tool,
+            "correlation_id": correlation_id,
+            "request_id": request_id,
+        }
+        return await self._store.add_evidence(
+            EvidenceDraft(
+                kind=PRODUCED_KIND,  # D20: the only kind produced in v0.1
+                session_paths=paths,
+                metadata=metadata,
+            )
+        )
+
+    def _write_unit(
+        self,
+        request_head: bytes,
+        request_body: bytes,
+        request_id: str,
+        include_response: bool,
+        response_head: bytes,
+        response_body: bytes,
+        response_truncated: bool,
+        response_dropped_bytes: int | None,
+        hops: Sequence[HopRecord],
+    ) -> list[str]:
+        """Write one evidence unit's files; returns session-relative paths."""
         unit_dir = self._evidence_dir / request_id
         unit_dir.mkdir(parents=True, exist_ok=True)
         request_path = unit_dir / "request.txt"
@@ -152,19 +198,7 @@ class EvidenceRecorder:
                     include_response,
                 )
             )
-        metadata = {
-            "ts": datetime.now(UTC).isoformat(),
-            "tool": tool,
-            "correlation_id": correlation_id,
-            "request_id": request_id,
-        }
-        return await self._store.add_evidence(
-            EvidenceDraft(
-                kind=PRODUCED_KIND,  # D20: the only kind produced in v0.1
-                session_paths=paths,
-                metadata=metadata,
-            )
-        )
+        return paths
 
     def _write_hop(self, hop_dir: Path, hop: HopRecord, include_response: bool) -> list[str]:
         """Write one hop's raw pair; returns its session-relative paths."""

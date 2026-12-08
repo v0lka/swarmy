@@ -30,6 +30,7 @@ cannot drive quadratic regex backtracking on every tool call.
 
 from __future__ import annotations
 
+from swarmy.guardrails.invariants import PLATFORM_NETWORK_TOOLS
 from swarmy.guardrails.models import GuardrailRule, RuleCondition
 
 #: Spec §8.3 example — TRUE-constructions in SQLi probe parameters.
@@ -45,10 +46,15 @@ _DESTRUCTIVE_PAYLOAD_REGEX = (
     r"|\brm\s+-rf\b|\bmkfs\b|\bshutdown\s+(-h|-P|now)\b)"
 )
 
-#: The HTTP tools the engine rules guard — the definitive platform HTTP set
-#: of arch §6.1/§6.2 (shipped with the HTTP client, T2.2.3); the invariants
-#: ``PLATFORM_HTTP_TOOLS`` and this tuple move together.
-_HTTP_TOOL_NAMES: tuple[str, ...] = ("http_get", "http_post", "http_put", "http_delete")
+#: The network tools the engine rules guard — the platform network set of
+#: arch §6.1/§6.2 (the four named HTTP wrappers of ``tools/http/tools.py``
+#: plus the synchronized burst ``http_race`` of AD-15), derived from the
+#: single :data:`~swarmy.guardrails.invariants.PLATFORM_NETWORK_TOOLS`
+#: constant so the engine's layer-2 coverage and the layer-1 invariant set
+#: cannot drift apart again (issue 15 of the race review: ``http_race`` was
+#: silently outside every shipped engine rule, and the payload rules that
+#: the design relies on to cover the module's calls never evaluated).
+_ENGINE_NETWORK_TOOLS: tuple[str, ...] = tuple(sorted(PLATFORM_NETWORK_TOOLS))
 
 
 def no_true_based_sqli_rule() -> GuardrailRule:
@@ -59,7 +65,7 @@ def no_true_based_sqli_rule() -> GuardrailRule:
     """
     return GuardrailRule(
         id="no-true-based-sqli",
-        applies_to=list(_HTTP_TOOL_NAMES),
+        applies_to=list(_ENGINE_NETWORK_TOOLS),
         condition=RuleCondition(any_param_matches=_TRUE_BASED_SQLI_REGEX),
         action="block",
         severity="high",
@@ -78,7 +84,7 @@ def block_destructive_payloads_rule() -> GuardrailRule:
     """
     return GuardrailRule(
         id="block-destructive-payloads",
-        applies_to=list(_HTTP_TOOL_NAMES),
+        applies_to=list(_ENGINE_NETWORK_TOOLS),
         condition=RuleCondition(any_param_matches=_DESTRUCTIVE_PAYLOAD_REGEX),
         action="block",
         severity="high",

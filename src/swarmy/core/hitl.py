@@ -95,8 +95,11 @@ _PROFILE_GATES: Final[Mapping[StrictnessProfile, frozenset[RiskClass]]] = {
 #: *orchestrator-graph* gate matrix only — the loader builds each subagent's
 #: ``interrupt_on`` from the profile gates plus module entries and has no
 #: mode parameter, so a ``yolo`` interactive run does NOT extend the floor
-#: into subagent graphs. No shipped tool declares ``verify``/``destructive``
-#: risk classes in v0.1, so nothing binds today; revisit when a module does.
+#: into subagent graphs. ``http_race`` (AD-15) is the first shipped
+#: ``verify``-class tool: a module that opts into it adds its own
+#: ``interrupt_on`` gate (the ``race-detector`` manifest does), which is the
+#: sanctioned answer for the subagent-graph reach gap — a module gate covers
+#: ``yolo``, where the profile matrix leaves ``verify`` ungated.
 _INTERACTIVE_CLASS_FLOOR: Final[frozenset[RiskClass]] = frozenset(
     {RiskClass.VERIFY, RiskClass.DESTRUCTIVE}
 )

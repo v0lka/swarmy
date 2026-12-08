@@ -77,7 +77,7 @@ from typing import (
 from pydantic import BaseModel
 
 from swarmy.core.nudges import NudgeInbox, NudgeMiddleware
-from swarmy.events.models import EVENT_TYPES, EventRegistry
+from swarmy.events.models import EVENT_TYPES, PLATFORM_ONLY_EVENT_TYPES, EventRegistry
 from swarmy.guardrails.dsl import GuardrailsDslError, parse_module_guardrails
 from swarmy.guardrails.models import ModuleGuardrails, RiskClass
 from swarmy.guardrails.pipeline import GuardrailMiddleware, GuardrailPipeline
@@ -133,10 +133,22 @@ PLATFORM_TOOL_BUDGET_CLASSES: Final[dict[str, str]] = {
     "http_post": "http_preview",
     "http_put": "http_preview",
     "http_delete": "http_preview",
+    # The burst envelope class is its own (not ``http_preview``): the
+    # aggregate carries n per-element previews (each cut at
+    # ``race_preview``), so the envelope budget is sized ≥ n_max x preview
+    # to stay parseable — see ``tools/projector.py`` DEFAULT_BUDGETS
+    # (issue 46 of the race review).
+    "http_race": "race_result",
     "session_info": "memory_result",
     "generate_report": "memory_result",
     "update_finding_status": "memory_result",
 }
+
+#: Platform tools a module may opt into beyond the default per-module set
+#: (arch §8.2/§8.3, AD-15, RC-4). v1 has exactly one opt-in tool (the
+#: synchronized burst); the constant is the contract's source of truth —
+#: a manifest naming anything else is a load problem.
+OPT_IN_PLATFORM_TOOLS: Final[frozenset[str]] = frozenset({"http_race"})
 
 _PROFILE_GATES: Final[Mapping[str, frozenset[RiskClass]]] = {
     "paranoid": frozenset({RiskClass.NETWORK_WRITE, RiskClass.VERIFY, RiskClass.DESTRUCTIVE}),
@@ -205,11 +217,12 @@ ModuleTool: TypeAlias = Callable[..., object]
 #: produced by the session wiring via ``make_memory_tools``/``make_emit_tool``).
 PlatformToolset: TypeAlias = Mapping[str, ModuleTool]
 
-#: Factory the loader calls once per module: ``(module_name, declared_event_types)
-#: → platform toolset``. The wiring binds the per-module ``emit_event`` with
-#: ``allowed_types=declared_event_types`` (arch §8.4) and ``source_detail=
-#: module_name`` (arch §5.2).
-PlatformToolsetFactory: TypeAlias = Callable[[str, frozenset[str]], PlatformToolset]
+#: Factory the loader calls once per module: ``(module_name, declared_event_types,
+#: declared_platform_tools) → platform toolset``. The wiring binds the
+#: per-module ``emit_event`` with ``allowed_types=declared_event_types``
+#: (arch §8.4) and ``source_detail=module_name`` (arch §5.2), and adds the
+#: opt-in tools named by ``declared_platform_tools`` (arch §8.2, AD-15).
+PlatformToolsetFactory: TypeAlias = Callable[[str, frozenset[str], frozenset[str]], PlatformToolset]
 
 #: Factory the session wiring passes to build the per-module §6.8 projector
 #: (config budgets + operator secrets, T3.1.1): ``module_name → projector``.
@@ -229,13 +242,18 @@ JudgeBandFactory: TypeAlias = Callable[[Mapping[str, RiskClass]], "JudgeBand"]
 StrictnessProfile: TypeAlias = Literal["paranoid", "normal", "yolo"]
 
 
-def _no_platform_tools(module_name: str, declared_event_types: frozenset[str]) -> PlatformToolset:
+def _no_platform_tools(
+    module_name: str,
+    declared_event_types: frozenset[str],
+    declared_platform_tools: frozenset[str] = frozenset(),
+) -> PlatformToolset:
     """Default platform toolset factory: no platform tools (platform-less loading).
 
     Production wiring (session composition root) passes a factory built on
     ``make_memory_tools``/``make_emit_tool``; tests of the loader itself use
     this stand-in.
     """
+    del module_name, declared_event_types, declared_platform_tools
     return {}
 
 
@@ -263,8 +281,6 @@ class _LoadState:
     """
 
     tool_registry: ToolRegistry = field(default_factory=ToolRegistry)
-    #: platform tool names are collected once from the first module's toolset
-    platform_registered: bool = False
     #: deferred batches: platform specs first, then ``(source, specs)`` per module
     pending_platform_specs: list[ToolSpec] = field(default_factory=list)
     pending_module_specs: list[tuple[str, list[ToolSpec]]] = field(default_factory=list)
@@ -940,7 +956,12 @@ class ModuleLoader:
             )
         known_names[name] = (source, str(module_dir))
 
-        platform_tools = dict(self._platform_factory(name, frozenset(manifest.events)))
+        problems.extend(self._check_platform_tools(manifest, source))
+        platform_tools = dict(
+            self._platform_factory(
+                name, frozenset(manifest.events), frozenset(manifest.platform_tools)
+            )
+        )
         self._register_platform_tools(platform_tools, state)
 
         tools_dir = module_dir / "tools"
@@ -1021,7 +1042,9 @@ class ModuleLoader:
                 )
             )
             return problems, None
-        platform_tools = dict(self._platform_factory(GENERALIST_NAME, frozenset(GENERALIST_EVENTS)))
+        platform_tools = dict(
+            self._platform_factory(GENERALIST_NAME, frozenset(GENERALIST_EVENTS), frozenset())
+        )
         # The manifest may only name gates for tools the platform toolset
         # actually carries (a gate for a missing tool is a load error).
         manifest = generalist_manifest(
@@ -1054,23 +1077,38 @@ class ModuleLoader:
     def _register_platform_tools(
         self, platform_tools: dict[str, ModuleTool], state: _LoadState
     ) -> None:
-        """Collect the platform tool names once per load (arch §6.1, #44).
+        """Collect the first occurrence of every platform tool name (#44, AD-15).
 
         The per-module toolset instances differ (each ``emit_event`` is bound
         to its module); the registry records the name-level facts
-        (owner ``"platform"``, source ``"builtin"``) from the first set.
-        The specs are only *collected* here — ``load()`` writes them after
-        every module loaded clean.
+        (owner ``"platform"``, source ``"builtin"``) once per name. With the
+        opt-in ``platform_tools`` contract (AD-15) an opt-in tool appears
+        only in the declaring modules' toolsets, so "the first module's set"
+        would make its registration depend on module order — the collection
+        therefore takes the first occurrence per name across all modules and
+        skips names the session already registered (the composition step
+        registers ``http_race`` itself, PR-1). The specs are only
+        *collected* here — ``load()`` writes them after every module loaded
+        clean.
         """
-        if state.platform_registered:
-            return
-        state.platform_registered = True
         if not platform_tools:
             return
-        state.pending_platform_specs.extend(
-            ToolSpec(name=tool_name, fn=fn, owner=PLATFORM_OWNER, source=BUILTIN_SOURCE)
-            for tool_name, fn in platform_tools.items()
-        )
+        existing = state.tool_registry.entries()
+        collected = {spec.name for spec in state.pending_platform_specs}
+        for tool_name, fn in platform_tools.items():
+            if tool_name in collected:
+                continue
+            entry = existing.get(tool_name)
+            if entry is not None and entry.owner == PLATFORM_OWNER:
+                # The session composition already registered this platform
+                # tool (e.g. ``http_race``, AD-15 PR-1): name-level facts are
+                # in place, nothing to collect.
+                continue
+            # A name held by a *non-platform* owner keeps collecting: the
+            # deferred flush reports the collision fail-fast (arch §6.1).
+            state.pending_platform_specs.append(
+                ToolSpec(name=tool_name, fn=fn, owner=PLATFORM_OWNER, source=BUILTIN_SOURCE)
+            )
 
     def _import_tools(
         self, tools_dir: Path, source: str, problems: list[LoadProblem]
@@ -1126,9 +1164,28 @@ class ModuleLoader:
     def _check_declared_events(
         self, manifest: AgentModuleManifest, source: str, problems: list[LoadProblem]
     ) -> None:
-        """Every manifest ``events`` entry must be registered (arch §8.4)."""
+        """Every manifest ``events`` entry must be registered (arch §8.4).
+
+        Platform-only audit types are additionally rejected (issue 32 of
+        the race review): declaring one would flip the ``emit_event``
+        allowlist from a restriction into a grant over a row the platform
+        owns — the emitted-by-the-platform contract of ``RaceBurstExecuted``
+        and the deny/warn/operator trail must not be forgeable by a module's
+        (prompt-injectable) LLM. The data-record built-ins (findings,
+        endpoints, attack trees) stay declarable.
+        """
         for event in manifest.events:
-            if event not in EVENT_TYPES:
+            if event in PLATFORM_ONLY_EVENT_TYPES:
+                problems.append(
+                    LoadProblem(
+                        source,
+                        f"declared event type {event!r} is platform-only (appended by "
+                        "the platform itself; a module can neither emit nor suppress "
+                        "it) — 'events' may list module-record types and module-owned "
+                        "types only (arch §8.4)",
+                    )
+                )
+            elif event not in EVENT_TYPES:
                 problems.append(
                     LoadProblem(
                         source,
@@ -1358,6 +1415,37 @@ class ModuleLoader:
             )
         return risks
 
+    def _check_platform_tools(
+        self, manifest: AgentModuleManifest, source: str
+    ) -> list[LoadProblem]:
+        """Validate the manifest ``platform_tools`` opt-in list (arch §8.2, AD-15).
+
+        Every entry must name an engine-declared opt-in tool
+        (:data:`OPT_IN_PLATFORM_TOOLS`); an unknown name — or a platform
+        tool every module already receives (e.g. ``http_get``) — is a load
+        problem, never a silent no-op. Duplicate entries are problems too.
+        """
+        problems: list[LoadProblem] = []
+        seen: set[str] = set()
+        for tool_name in manifest.platform_tools:
+            if tool_name in seen:
+                problems.append(
+                    LoadProblem(source, f"platform_tools lists {tool_name!r} more than once")
+                )
+                continue
+            seen.add(tool_name)
+            if tool_name not in OPT_IN_PLATFORM_TOOLS:
+                allowed = ", ".join(sorted(OPT_IN_PLATFORM_TOOLS)) or "none"
+                problems.append(
+                    LoadProblem(
+                        source,
+                        f"platform_tools names {tool_name!r}, which is not an opt-in "
+                        f"platform tool (allowed: {allowed}; every other platform tool "
+                        "is either always provided or not a platform capability)",
+                    )
+                )
+        return problems
+
     def _check_manifest_gates(
         self,
         manifest: AgentModuleManifest,
@@ -1376,6 +1464,12 @@ class ModuleLoader:
         entry naming a tool outside this subagent's toolset also fails: no
         silent no-ops on the HITL contour. Updates arch §7.1 (the former
         "module entries win" merge) in the same change.
+
+        A module opting into a profile-ungated verify/destructive platform
+        tool must declare its own gate (issue 38): the capability is
+        deliberately exempt from per-host spacing, so the module-added
+        ``interrupt_on`` entry is the only control bounding it under
+        ``yolo`` — a fail-open load is rejected here instead.
         """
         gates = _PROFILE_GATES[self._strictness]
         for tool_name, wants_gate in manifest.interrupt_on.items():
@@ -1395,6 +1489,20 @@ class ModuleLoader:
                         f"(risk class {risks[tool_name].value!r} is gated by the "
                         f"{self._strictness!r} profile); a module may only add gates, "
                         "never remove them (SECURITY.md ASI02/ASI09)",
+                    )
+                )
+        for tool_name in manifest.platform_tools:
+            if tool_name not in risks:
+                continue  # already a problem from _check_platform_tools
+            if risks[tool_name] not in gates and manifest.interrupt_on.get(tool_name) is not True:
+                problems.append(
+                    LoadProblem(
+                        source,
+                        f"the module opts into the {risks[tool_name].value!r}-class platform "
+                        f"tool {tool_name!r} but declares no interrupt_on gate for it; the "
+                        f"{self._strictness!r} profile does not gate this class, so the "
+                        "module must add the gate itself (arch §8.2: an opt-in "
+                        "verify/destructive tool is gated in every profile)",
                     )
                 )
 

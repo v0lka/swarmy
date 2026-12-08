@@ -2,7 +2,7 @@
 
 - **Version:** 0.1-draft
 - **Date:** 2026-11-25
-- **Basis:** [spec.md](spec.md) v0.6-draft — adopted decisions D1–D51, phases F0–F6
+- **Basis:** [spec.md](spec.md) v0.7-draft — adopted decisions D1–D52, phases F0–F6
 - **Status:** design document; detail sufficient to implement the codebase
 - **Languages:** English (documentation, code, identifiers, CLI, UI)
 
@@ -11,7 +11,7 @@
 ## 1. Purpose and reading rules
 
 The specification (`spec.md`) fixes **what** is built and **why** (principles P1–P5,
-decisions D1–D51). This document fixes **how** the specification maps onto code: the
+decisions D1–D52). This document fixes **how** the specification maps onto code: the
 set of packages, types, interfaces, pipelines, data schemas and the responsibilities
 of each component.
 
@@ -104,7 +104,8 @@ Additional layer rules:
 | `ToolRegistry` | `tools/registry.py` | tool names, prefixes, collisions, risk classes | tool registry |
 | `ScopeRegistry` | `tools/scope.py` | scope allowlist, call target check | current scope |
 | `ResourceLimiter` | `tools/limits.py` | session-global limits (§6.4) | semaphores, budget, rate state |
-| `SwarmyHttpClient` | `tools/http/client.py` | the single network path, request pipeline (§6.2) | httpx.AsyncClient |
+| `SwarmyHttpClient` | `tools/http/client.py` | the ordinary request/response contour, request pipeline (§6.2) — one of the two sanctioned network paths (§16.1) | httpx.AsyncClient |
+| `RaceBurstSender` | `tools/http/race.py` | the synchronized last-byte burst contour (§6.2, AD-15): N pre-established connections of one group, withheld final bytes, barrier release | the warmed sockets of one group |
 | `EvidenceRecorder` | `tools/http/evidence.py` | evidence files + `Evidence` records | `evidence/` directory |
 | `GuardrailPipeline` | `guardrails/pipeline.py` | pre-tool-call pipeline: 3 layers + judge (§6.5) | rules of all layers |
 | `LlmJudge` | `guardrails/judge.py` | asynchronous second look (§6.7) | judge model config |
@@ -236,6 +237,7 @@ swarmy2/
 │       │       ├── client.py       # SwarmyHttpClient (§6.2)
 │       │       ├── models.py       # RequestSpec, ResponseRecord
 │       │       ├── evidence.py     # EvidenceRecorder
+│       │       ├── race.py         # RaceBurstSender + http_race: last-byte-sync burst (AD-15)
 │       │       └── tools.py        # http_get/http_post/http_put/http_delete...
 │       ├── guardrails/
 │       │   ├── models.py           # GuardrailRule, Verdict, blocked feedback (§6.5)
@@ -275,14 +277,17 @@ swarmy2/
 │               ├── plan.py         # Plan: todos + statistics (DOM ids keep the "plans" spelling)
 │               ├── approvals.py    # Approvals: the read-only FIFO overview
 │               └── session.py      # Session: the session summary
-├── agents/                         # built-in modules: crawler, xss-detector (§8.7)
+├── agents/                         # built-in modules: crawler, xss-detector, race-detector (§8.7)
 │   ├── crawler/
 │   │   ├── AGENT.md
 │   │   ├── guardrails.yaml
 │   │   └── tools/
-│   └── xss-detector/
+│   ├── xss-detector/
+│   │   ├── AGENT.md
+│   │   ├── guardrails.yaml
+│   │   └── tools/
+│   └── race-detector/
 │       ├── AGENT.md
-│       ├── guardrails.yaml
 │       └── tools/
 ├── skills/                         # orchestrator skills container: <skill-name>/SKILL.md (§8.6)
 │   └── README.md                   # layout + rules; loose files at the root are not skills
@@ -298,7 +303,7 @@ swarmy2/
 Notes:
 
 - `agents/` at the repository root is the **source of the built-in modules** (`crawler`,
-  `xss-detector`). The build maps the directory to `swarmy/agents` inside the wheel
+  `xss-detector`, `race-detector`). The build maps the directory to `swarmy/agents` inside the wheel
   (`force-include`), and the loader finds it both in the installed package and in an
   editable checkout. User modules are not placed in this directory — a separate
   directory is used for them (`--agents-dir`).
@@ -712,6 +717,7 @@ checkpointer + unread journal tail".
 | `SubagentNudged` | platform | `SubagentNudgedPayload` (`{correlation_id, subagent, nudge_digest, origin, status}`) — the operator nudged a running delegation (arch §9.4); `nudge_digest` is projected like `OperatorMessage.text_digest` (trusted operator stream, no untrusted wrapper) | TUI |
 | `OperatorMessage` | platform (TUI) | `{text_digest}` | runtime |
 | `OperatorDecision` | platform (TUI) | `{request_id, decision: approve\|edit\|reject, edited_args_digest?}` | runtime, hitl |
+| `RaceBurstExecuted` | platform | `RaceBurstExecutedPayload` (`{n, technique: "last-byte", host, release_jitter_ms, delays_ms, statuses, evidence_ids}`) — one synchronized `http_race` burst was executed (AD-15); platform-emitted and unforgeable (the module `emit_event` allowlist never carries it) | TUI (Activity), runtime |
 
 `*_digest` always goes through `ContextProjector` (secrets/size, §6.8). The contract
 applies at the journal boundary: a digest field is projected (masking + budget +
@@ -758,7 +764,12 @@ or the journal.
 Platform tools (implementations in `tools/platform.py`, `tools/http/tools.py`,
 `report/generator.py`): `memory_search/get/upsert_endpoint/save_finding/link_attack_node/
 add_fact/add_note`, `update_finding_status` (finding verification, §4.4), `emit_event`,
-`session_info`, `http_get`, `http_post`, `http_put`, `http_delete`, `generate_report`.
+`session_info`, `http_get`, `http_post`, `http_put`, `http_delete`, `generate_report`,
+and `http_race` — the synchronized burst tool of AD-15 (`verify` class, §6.2). The four
+named HTTP wrappers plus `http_race` are **always registered** at session composition (so
+the registry and the engine's interrupt matrix stay total over the platform surface), but
+`http_race` is **issued to a subagent only opt-in**, through the manifest `platform_tools`
+key (§8.2/§8.3); the orchestrator never receives it.
 `session_info` returns the scope, research statuses, profile, request budget counter —
 without raw secrets.
 
@@ -846,6 +857,29 @@ Details:
   publishes `GuardrailBlocked(layer="invariant", rule_id="invariant:timeout")` and returns
   textual feedback to the agent.
 
+**Burst contour (`http_race`, AD-15, D52).** `RaceBurstSender` (`tools/http/race.py`) is a
+sibling of the client sharing its injected perimeter and runs the same pre-connect order
+per element — `GuardrailPipeline` (the `invariant: scope` layer included) → body cap →
+outbound hygiene → `ResourceLimiter.acquire_burst` → connect — then:
+
+```
+N pre-established TCP(+TLS) connections (one per element)
+  └▶ write every request MINUS its final byte (body's last byte, or the LF closing the head)
+       └▶ stabilization pause (300 ms, constant)
+            └▶ release barrier: all withheld bytes written as close to together as the loop allows
+                 └▶ read every response concurrently, per-request evidence + projected preview
+                      └▶ one RaceBurstExecuted audit event (journal-first)
+```
+
+The sender does **not** follow redirects: a `Location` header is data returned to the
+agent (RC-8). The DNS-rebinding guard is the client's: the session wiring shares one
+`HostPin` and one `HostResolver` between both paths, so a host is pinned once per session.
+Every element of a group targets the same scheme+host (one resolution, one rate slot);
+group bounds are `2 ≤ n ≤ 30` and `n ≤ max_concurrent_requests`. Raw traffic of every
+element goes through the shared `EvidenceSink` (one unit per request, RC-14); the tool
+envelope carries the per-request projected `body_preview` and group statistics
+(`release_jitter_ms`, `completion_order`) only (invariant 4).
+
 ### 6.3. ScopeRegistry
 
 - Source: `scope_entries` of the session config; runtime additions — only an operator
@@ -897,6 +931,18 @@ the limiter does not know which subagent invoked the tool.
 manager (budget → semaphore → rate bucket), released on exit from `async with`. Waiting
 for the semaphore/rate does not block the event loop; agent task
 cancellation (HITL reject, session close) — via asyncio task cancellation.
+
+`acquire_burst(host, method, count)` (AD-15) — the synchronized-group entry point and the
+**documented, bounded exception to the strict per-host spacing**: the group consumes
+`count` budget units atomically, holds `count` semaphore permits and takes **one** rate
+slot (the group is a single start event). Invariant 7's letter is preserved — summed
+concurrency never exceeds `max_concurrent_requests`, every request is budgeted — while
+per-host spacing is suspended only for the operator-gated burst itself: after
+`mark_released()` the host bucket's next slot moves one interval past the actual release.
+Refusals are fail-fast and state-preserving: `invariant:burst-size` (`2 ≤ n ≤ 30`,
+`n ≤ max_concurrent_requests`), `invariant:budget`, and `invariant:burst-groups`
+(≤ 10 groups per session, the runaway guard). A group cancelled or failed before the
+release is refunded in full; after it, the budget stays spent (the requests flew).
 
 ### 6.5. GuardrailPipeline
 
@@ -1078,10 +1124,14 @@ the config and recompiling the orchestrator graph (a documented L0 operation).
 Autonomy modes on top of the gates (spec §5.5): `interactive` adds gates on "significant
 forks" (running class tests, verification) and on the verify/destructive class floor
 regardless of the profile via `interrupt_on` in addition to the profile; `mission` keeps
-only the profile gates. Reach (Issue #51, documented limitation): the floor is layered into
+only the profile gates. Reach (Issue #51, documented limitation, now exercised): the floor is layered into
 the **orchestrator graph's** gate matrix only — subagent graphs carry the profile gates
-plus their module entries (the loader builds them without a mode parameter); no shipped
-tool declares `verify`/`destructive` in v0.1, so nothing binds today. Switching — the
+plus their module entries (the loader builds them without a mode parameter). `http_race`
+(AD-15) is the first shipped `verify`-class tool: it is gated by `paranoid`/`normal` by
+profile, and the `race-detector` module's add-only `interrupt_on: {http_race: true}`
+(§8.2, F-4) gates it under `yolo` too. A module that opts into a `verify`-class platform
+tool must add such a gate itself — the module `interrupt_on` entry is the sanctioned
+answer for the subagent-graph reach gap. Switching — the
 `Session.set_mode` seam (§9.5): the platform rebuilds the gates, recompiles the graph on
 the same checkpointer and journals an `OperatorDecision` (`mode-switch:<mode>`);
 v0.1 has no TUI/chat command for it.
@@ -1153,6 +1203,7 @@ The `AGENT.md` frontmatter is validated by a Pydantic model and mapped onto the 
 | `mode` | `"isolated"` \| `"fork"` | no | `mode` (default `isolated`) |
 | `interrupt_on` | dict[str, bool] | no | `interrupt_on` (only adds gates on top of the profile ones, §7.1/§7.2; D34) |
 | `events` | list[str] | no | checked against the `EventRegistry` (§8.4) |
+| `platform_tools` | list[str] | no | opt-in platform tools beyond the default set; entries must come from `OPT_IN_PLATFORM_TOOLS` (§8.3, AD-15) |
 | `guardrails` | str | no | path to `guardrails.yaml` (default `./guardrails.yaml`) |
 | `result` | str \| None | no | `response_format` (§8.3, AD-3) |
 
@@ -1183,7 +1234,7 @@ scan (user dirs + built-in modules: <package>/agents in the wheel, <repo>/agents
   └▶ assembly of SubAgent dicts:
        {
          "name", "description", "system_prompt", "model", "mode",
-         "tools": [platform_tools + module_tools],
+         "tools": [platform_tools (+ the manifest's opt-in tools) + module_tools],
          "middleware": [GuardrailMiddleware(pipeline, projector),     # §6.5 (deny feedback also projected)
                         ProjectorMiddleware(projector, tool_classes), # §6.8
                         NudgeMiddleware(nudges),                       # §9.4 (AD-12)
@@ -1197,6 +1248,16 @@ scan (user dirs + built-in modules: <package>/agents in the wheel, <repo>/agents
        SubAgent assembly (platform toolset, risk-class gates, middleware), registered
        after a clean module pass; present even when include_builtins=False
 ```
+
+The `platform_tools` opt-in contract (AD-15): `OPT_IN_PLATFORM_TOOLS` (v1 =
+`{"http_race"}`) is the engine constant of tools a module may request through the
+frontmatter key; an unknown or non-opt-in entry is a load problem (fail-fast), and a
+`interrupt_on` entry naming an opt-in tool the module did not declare fails as "not a tool
+of this module's toolset" (F-4). Platform-tool registration in the `ToolRegistry`
+collects the **first occurrence per name across all modules**, skipping names the session
+composition already registered — with an opt-in tool the old "first module's set" rule
+would make registration depend on module order, and an un-skipped duplicate would collide
+with the composition's own `http_race` registration at start.
 
 Import mechanics: `importlib.util.spec_from_file_location` — module `tools/` are not
 installed into the project's `sys.path`; module code runs in the same process (D4), and
@@ -1236,12 +1297,12 @@ built-ins) will be added if needed.
 | Full typing, no `Any`/`dict[str, Any]` | ruff/ty strict on `src/swarmy/**`; ruff strict on `agents/**`; the loader checks `typing.get_type_hints` of every exported tool — an unannotated parameter = load error |
 | Docstring = LLM-facing description | the loader requires a non-empty docstring on every tool function |
 | Reserved prefixes | see §6.1 |
-| Network — only the platform HTTP client | invariant guardrail: calls of module tools that import `socket`/`urllib`/`http.client` and the HTTP client families `httpx`/`aiohttp`/`requests` (F-2: they are installed in the same venv where the module tools run) are blocked statically from network access — the loader's AST scan of imports **and call forms** (`os.system`/`os.popen`, raw asyncio streams `open_connection`/`start_server`; bare `os` is not forbidden — only the process-spawning uses; `subprocess` is forbidden by import) — the same scan covers `skills/**/*.py` and the non-tool `tools/event_models.py`/`tools/result.py`, which the loader imports in-process (only tool discovery skips them); dynamically — the `tool_in` rule at the invariants level (there is no legal path to sockets — module tools work with `RequestSpec`, the platform performs the network access) |
+| Network — only the platform HTTP contour | invariant guardrail: calls of module tools that import `socket`/`urllib`/`http.client` and the HTTP client families `httpx`/`aiohttp`/`requests` (F-2: they are installed in the same venv where the module tools run) are blocked statically from network access — the loader's AST scan of imports **and call forms** (`os.system`/`os.popen`, raw asyncio streams `open_connection`/`start_server`; bare `os` is not forbidden — only the process-spawning uses; `subprocess` is forbidden by import) — the same scan covers `skills/**/*.py` and the non-tool `tools/event_models.py`/`tools/result.py`, which the loader imports in-process (only tool discovery skips them); dynamically — the `tool_in` rule at the invariants level (there is no legal path to sockets — module tools work with `RequestSpec`, or with `RaceRequest` on the opt-in `http_race` burst, and the platform performs the network access) |
 | Single platform entry point | module tools are plain, fully typed functions exported from `tools/*.py` — no context object is passed to them (there is no `SessionContext`); the **platform** tools a subagent receives next to them (`memory_*`, `emit_event`, `http_*`, `session_info`) are closure-bound by the session wiring through the loader's `PlatformToolsetFactory` (`(module_name, declared_event_types) → toolset`, `modules/loader.py`); there are no direct imports of `swarmy.core` from a module |
 Direct sockets in modules are forbidden and blocked by the invariant guardrail (§4.3
 spec): a static check at load time (analysis of module imports) + the architectural
-property "only `SwarmyHttpClient` performs network access" make a workaround impossible
-without modifying the engine.
+property "only the platform HTTP contour (`SwarmyHttpClient` / `RaceBurstSender`, AD-15)
+performs network access" make a workaround impossible without modifying the engine.
 
 ### 8.6. Skills
 
@@ -1321,10 +1382,13 @@ What `core/skills.py` adds on top of the L0 middleware:
 |--------|-------------|---------|------------|
 | `crawler` | `http_get`, `memory_upsert_endpoint`, `session_info`, `emit_event` + own parsers (`tools/parsers.py`: robots/sitemap/forms/links) | `EndpointsDiscovered`, `EndpointUpdated` | passive recon; `swarmy_risk_class` of the parsers — `passive`; guardrails.yaml: crawl depth limit via `url_matches` |
 | `xss-detector` | `http_get`, `http_post`, `memory_search`, `memory_get`, `memory_save_finding`, `memory_link_attack_node`, `update_finding_status`, `emit_event` + `tools/marker.py` (markers), `tools/reflection.py` (context analysis) | `FindingCandidate` | POST probes are automatically `network-write` (profile gates); guardrails.yaml: blocks TRUE constructs and known dangerous payloads (example §8.3 spec) |
+| `race-detector` | `http_race` (opt-in via `platform_tools`, `verify` class), `http_get`, `http_post`, `memory_*`, `update_finding_status`, `emit_event` + `tools/diff.py` (`diff_group_responses`: baseline-vs-burst differentiation) | `FindingCandidate` | `interrupt_on: {http_race: true}` gates the burst in every profile incl. `yolo` (§7.2, AD-15); the single module tool is `passive` |
 
-Both modules are written strictly to the contract of §8 and serve as a reference for
+All three modules are written strictly to the contract of §8 and serve as a reference for
 authors (dogfooding, §4.6 spec); their `AGENT.md`, `guardrails.yaml` and `tools/`
-structure are the canonical examples.
+structure are the canonical examples. `race-detector` additionally demonstrates the
+`platform_tools` opt-in and an add-only module gate on a `verify`-class platform tool
+(AD-15).
 
 Module sources are **data, not an importable package**: the build maps the
 `<repo>/agents/` directory (D40) to `swarmy/agents` inside the wheel and includes it in
@@ -2050,7 +2114,8 @@ POSIX-only APIs in the core (§11 spec) — paths via `pathlib`, no process fork
 
 ## 16. Architecture invariants
 
-1. Every network call to the target goes through `SwarmyHttpClient` and
+1. Every network call to the target goes through the platform HTTP contour
+   (`SwarmyHttpClient`, or the synchronized `RaceBurstSender` of AD-15) and
    `GuardrailPipeline` before a connection is opened.
 2. Every event is appended to the journal before fan-out to subscribers; `events` is
    append-only.
@@ -2142,6 +2207,7 @@ POSIX-only APIs in the core (§11 spec) — paths via `pathlib`, no process fork
 | AD-12 | The operator nudge path (spec D47, §9.4): `core/nudges.py` holds three in-memory pieces — `DelegationRegistry` (the live `task()` ledger the correlation middleware maintains: `tool_call_id → correlation_id / subagent / description / status / time`; the fail-closed answer to "is this cid a running delegation?"), `NudgeInbox` (the session-global mailbox keyed by `correlation_id`: `put` from the operator contour, `drain` from the subagent) and `NudgeMiddleware` (the documented L0 `AgentMiddleware.abefore_model` hook on every subagent, injecting one `[operator nudge] …` `HumanMessage` per nudge before each model call). **Journal-first**: `Session.nudge_subagent` appends `SubagentNudged` before the inbox `put`; the inbox is **in-memory, not a storage engine** (arch §2.2: one journal, one memory). Undelivered nudges are placed at the head of the `task()` ToolMessage and of the `TaskCompleted` digest by the correlation middleware (every surface is budgeted from its start — a notice appended last would be truncated away); the orchestrator is notified either way. No `nudge_subagent` tool: the only caller is the TUI seam `SessionView.nudge_subagent` | The chat reached a subagent only through the orchestrator's next step — during a minutes-long delegation the operator could only watch; a persistent inbox table would be a second storage engine for a value whose durable record is already the journal row (the inbox only carries the text between the operator action and the next model call — a restart finds the delegation gone or the journal row as the audit trail); the tool-call boundary (`awrap_tool_call`) fires per call, so a delegation inside a long HTTP call would not see the nudge until the call ends — `abefore_model` is the earliest point the subagent's model reads; a `nudge_subagent` tool would let agents steer each other outside the operator's intent and widen every module's tool surface for an operator-only need; the ledger + `ValueError` on a non-running delegation is fail-closed — a nudge must never land in a dead inbox, and the UI disabling the field is a convenience, not the control; the undelivered path keeps operator intent from silently evaporating when the ledger flips to `completed` between the action and the drain (ASI09) |
 | AD-13 | **Thread reads read L0-internal checkpoint stamps** (§10.3): the subagent namespaces are discovered through `BaseCheckpointSaver.alist` (documented) by matching the run-config stamps deepagents puts on every `task()` subagent — `configurable.ls_agent_type="subagent"`, `metadata.lc_subagent_tool_call_id`, `metadata.lc_agent_name` — which LangGraph's `get_checkpoint_metadata` copies into each checkpoint's metadata. The three key names live once (`core/runtime.py`), nothing is imported from a private L0 module, and the coupling is pinned by `test_l0_checkpoint_stamps_are_pinned`, which reads the installed `deepagents/middleware/subagents.py` and fails loudly on a rename | the alternative to the stamps is scanning every checkpoint's messages for a `task()` artifact — deserializing the whole session per refresh, and blind to a running delegation whose thread has not yet returned; a `task()`-side registry of namespaces would be a second ledger the runtime would have to keep consistent with the checkpointer; a stamp rename on `make upgrade-deepagents` would otherwise surface as silently empty transcripts (no namespace discovered), which no integration assertion names — the canary turns it into a one-line diagnosis |
 | AD-14 | **Remote MCP servers enter through the `tools=` extension point** (spec D50, §9.1): `SessionConfig.mcp_servers` lists remote `http(s)` URLs only (a path ending in `/sse` selects SSE, otherwise streamable HTTP; stdio is not a configurable transport). Composition step 7b lists every server through `langchain-mcp-adapters` (`core/mcp.py`; fail-fast over all servers — `MCPError` → `SessionError` → the CLI's single report before the first LLM call) and registers each listed tool as a **platform-owned, `destructive`-class** tool named `mcp-<n>_<tool>` (`source="mcp:<server>"`; a name clash fails the registry's duplicate check at start). The orchestrator graph binds the adapter's `BaseTool` objects (schema intact) — `Session._orchestrator_tool_list()` is used by `Engine.build` and the `set_mode` `recompile` alike — and subagents never receive them. Every call is HITL-gated by every profile incl. `yolo` and passes the guardrail pipeline, the projector and the tool-error wrapper like any tool's; the adapter opens a fresh MCP session per call, so `Session.close` owns no connection. The server reaches the network **on its own**: its calls bypass `SwarmyHttpClient`, `ScopeRegistry` and `ResourceLimiter` by design — declaring the server in `session.yaml` is the operator's explicit per-server trust decision (SECURITY.md ASI04), and its tool schemas/descriptions are untrusted server input projected by the tool pipeline | deepagents 0.7.41 has no MCP facility (no `mcp` parameter on `create_deep_agent`), so `tools=` is the only documented entry; a stdio server would be a local command the session spawns — a code-execution decision the `list[str]` key cannot express deliberately; `destructive` is the one class every profile gates, so the operator approves every use of external code; positional server names + the tool prefix keep two servers' same-named tools distinct and turn a clash into a fail-fast; fail-fast listing keeps invariant 10 (no partially bound orchestrator toolset); the HTTP perimeter bypass is an accepted, HITL-gated trust boundary rather than a hidden scope leak; per-call MCP sessions remove a connection lifecycle the session would otherwise have to own |
+| AD-15 | **A synchronized request burst is a first-class, opt-in platform capability** (spec D52, §6.1/§6.2/§6.4): `http_race` delivers a group of 2–30 HTTP/1.1 requests over pre-established connections with last-byte synchronization (the `technique` field is a Literal reserving the HTTP/2 single-packet seam). It is a platform-owned `verify`-class tool, registered always but issued to a subagent only when the module manifest declares `platform_tools: [http_race]` (`OPT_IN_PLATFORM_TOOLS`; unknown or duplicate entries fail the load); the orchestrator never receives it. The group acquires the limiter through `acquire_burst` — budget ×n atomically, n semaphore permits, one rate slot, per-host spacing suspended only for the gated group and resumed one interval after the actual release, group caps `2 ≤ n ≤ 30`, `n ≤ max_concurrent_requests`, ≤ 10 groups/session. Every element passes the guardrail pipeline (scope included), the body cap and the outbound-hygiene scan before any connection; redirects are not followed; raw traffic is recorded per request through the evidence sink and the envelope carries projected previews only; one `RaceBurstExecuted` platform event audit-records the burst. The `race-detector` module adds `interrupt_on: {http_race: true}` so the verify-class gate holds under `yolo` too (§7.2) | N plain `http_post` calls (LLM step jitter and the limiter's spacing make a ~1 ms window unreachable); bypassing the limiter (breaks invariant 7); a module-tool sender (module tool files may not import `socket`/`httpx` — `_FORBIDDEN_NETWORK_ROOTS`); issuing the tool to every module (capability creep — most modules never race, and the gate matrix grows for nothing); a session-config switch (not module-scoped); following redirects inside a burst (a per-hop re-acquisition would un-sync the release); a second limiter instance (the session-global discipline would be lost); HTTP/2 single-packet now (needs a byte-level HTTP/2 stack; the `technique` seam reserves it) |
 
 ### 18.3. Mapping to phases (§12.3 spec)
 

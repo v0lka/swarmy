@@ -18,7 +18,12 @@ from pydantic import ValidationError
 
 from swarmy.tools.limits import (
     BUDGET_RULE_ID,
+    BURST_GROUP_RULE_ID,
+    BURST_SIZE_RULE_ID,
+    MAX_BURST_GROUPS_PER_SESSION,
+    MAX_BURST_REQUESTS,
     BudgetExhausted,
+    BurstRefused,
     ResourceLimiter,
     ResourceLimits,
 )
@@ -274,3 +279,99 @@ async def test_lease_carries_normalized_host_and_method() -> None:
     async with limiter.acquire("  Target.Example.Com  ", "get") as lease:
         assert lease.host == "target.example.com"
         assert lease.method == "GET"
+
+
+# ---- synchronized burst groups (arch §6.4, AD-15) ----
+
+
+async def test_acquire_burst_charges_the_group_and_one_rate_slot() -> None:
+    """A burst consumes n budget units, n permits and ONE start slot."""
+    limiter = ResourceLimiter(
+        _limits(rate_limit=5000, max_concurrent_requests=8, total_request_budget=100)
+    )
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    async with limiter.acquire_burst("  Target.Example.Com ", "post", 3) as burst:
+        assert burst.lease.host == "target.example.com"
+        # One start event: the group did not wait for three spacing slots.
+        assert loop.time() - started < 0.1
+        assert limiter.budget_used == 3
+        assert limiter.requests_in_flight == 3
+        burst.mark_released()
+    assert limiter.requests_in_flight == 0
+    assert limiter.budget_used == 3  # flew: the budget stays spent
+    assert limiter.burst_groups_used == 1
+    assert burst.released is True
+
+
+async def test_acquire_burst_refunds_everything_before_the_release() -> None:
+    """A group that never flew is refunded in full (Acquire semantics, scaled)."""
+    limiter = ResourceLimiter(_limits(max_concurrent_requests=8, total_request_budget=100))
+    with pytest.raises(RuntimeError):
+        async with limiter.acquire_burst("h", "GET", 4):
+            raise RuntimeError("warm-up failed")
+    assert limiter.budget_used == 0
+    assert limiter.burst_groups_used == 0
+    assert limiter.requests_in_flight == 0
+
+
+@pytest.mark.parametrize("count", [0, 1, MAX_BURST_REQUESTS + 1])
+def test_acquire_burst_rejects_out_of_range_groups(count: int) -> None:
+    """``2 ≤ n ≤ 30`` is enforced with the burst-size rule."""
+    limiter = ResourceLimiter(_limits(total_request_budget=1000))
+
+    async def run() -> None:
+        async with limiter.acquire_burst("h", "GET", count):
+            pass
+
+    with pytest.raises(BurstRefused) as excinfo:
+        asyncio.run(run())
+    assert excinfo.value.rule_id == BURST_SIZE_RULE_ID == "invariant:burst-size"
+    assert limiter.budget_used == 0
+
+
+async def test_acquire_burst_refuses_a_group_above_concurrency() -> None:
+    """A group above ``max_concurrent_requests`` could never hold its permits."""
+    limiter = ResourceLimiter(_limits(max_concurrent_requests=3, total_request_budget=100))
+    with pytest.raises(BurstRefused) as excinfo:
+        async with limiter.acquire_burst("h", "GET", 4):
+            pass
+    assert excinfo.value.rule_id == BURST_SIZE_RULE_ID
+
+
+async def test_acquire_burst_respects_the_session_budget() -> None:
+    """A group larger than the remaining budget refuses with invariant:budget."""
+    limiter = ResourceLimiter(_limits(total_request_budget=3, max_concurrent_requests=8))
+    with pytest.raises(BudgetExhausted) as excinfo:
+        async with limiter.acquire_burst("h", "GET", 4):
+            pass
+    assert excinfo.value.rule_id == BUDGET_RULE_ID
+    assert limiter.budget_used == 0
+
+
+async def test_acquire_burst_caps_the_groups_per_session() -> None:
+    """The per-session burst-group cap refuses further groups (invariant:burst-groups)."""
+    limiter = ResourceLimiter(
+        _limits(total_request_budget=1000, max_concurrent_requests=8, rate_limit=5000)
+    )
+    for _ in range(MAX_BURST_GROUPS_PER_SESSION):
+        async with limiter.acquire_burst("h", "GET", 2) as burst:
+            burst.mark_released()
+    assert limiter.burst_groups_used == MAX_BURST_GROUPS_PER_SESSION
+    with pytest.raises(BurstRefused) as excinfo:
+        async with limiter.acquire_burst("h", "GET", 2):
+            pass
+    assert excinfo.value.rule_id == BURST_GROUP_RULE_ID == "invariant:burst-groups"
+
+
+async def test_mark_released_defers_the_next_host_slot() -> None:
+    """Post-burst spacing: the next request waits an interval after the release."""
+    limiter = ResourceLimiter(_limits(rate_limit=10, max_concurrent_requests=8))  # 0.1 s
+    async with limiter.acquire_burst("h", "GET", 2) as burst:
+        await asyncio.sleep(0.05)
+        loop = asyncio.get_running_loop()
+        burst.mark_released()
+        released_at = loop.time()
+    async with limiter.acquire("h", "GET"):
+        waited = asyncio.get_running_loop().time() - released_at
+    assert waited >= 0.07, f"post-burst spacing not applied: {waited:.3f}s"

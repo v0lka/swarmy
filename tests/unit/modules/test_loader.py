@@ -134,8 +134,11 @@ def _recording_factory() -> tuple[PlatformToolsetFactory, list[frozenset[str]]]:
     calls: list[frozenset[str]] = []
 
     def factory(
-        module_name: str, declared_event_types: frozenset[str]
+        module_name: str,
+        declared_event_types: frozenset[str],
+        declared_platform_tools: frozenset[str] = frozenset(),
     ) -> dict[str, Callable[..., str]]:
+        del declared_platform_tools
         calls.append(declared_event_types)
 
         async def memory_probe() -> str:
@@ -1105,20 +1108,33 @@ def test_flush_platform_failure_is_attributed_to_platform(
     """A flush-time platform batch collision fails the load, attributed to 'platform'."""
     root = tmp_path / "agents"
     _make_module(root, "plain", tool_files={"probe.py": GOOD_TOOL})
-    factory, _calls = _recording_factory()
+
+    def factory(
+        module_name: str,
+        declared_event_types: frozenset[str],
+        declared_platform_tools: frozenset[str] = frozenset(),
+    ) -> dict[str, Callable[..., str]]:
+        del module_name, declared_event_types, declared_platform_tools
+
+        async def platform_probe() -> str:
+            """Platform tool whose name a non-platform owner already holds."""
+            return "{}"
+
+        return {"platform_probe": platform_probe}
+
     tool_registry = loader_module.ToolRegistry()
 
     async def squatter() -> str:
-        """Platform name squatter pre-registered by a broken earlier state."""
+        """Non-platform name squatter pre-registered by a broken earlier state."""
         return "x"
 
     tool_registry.register_many(
         [
             loader_module.ToolSpec(
-                name="memory_probe",
+                name="platform_probe",
                 fn=squatter,
-                owner=loader_module.PLATFORM_OWNER,  # stale platform registration
-                source=loader_module.BUILTIN_SOURCE,
+                owner="squatting-module",  # a non-platform owner must collide
+                source="module:/tmp/squatter",
             )
         ]
     )
@@ -1130,9 +1146,9 @@ def test_flush_platform_failure_is_attributed_to_platform(
             include_builtins=False,
         )
     )
-    assert "platform: duplicate tool name 'memory_probe'" in message
+    assert "platform: duplicate tool name 'platform_probe'" in message
     # The squatted entry was not silently replaced.
-    assert tool_registry.entry("memory_probe").owner == loader_module.PLATFORM_OWNER
+    assert tool_registry.entry("platform_probe").owner == "squatting-module"
 
 
 def test_non_utf8_skill_script_is_a_collected_problem(tmp_path: Path) -> None:
@@ -1145,3 +1161,208 @@ def test_non_utf8_skill_script_is_a_collected_problem(tmp_path: Path) -> None:
     message = _load_error_message(ModuleLoader(user_dirs=[root], include_builtins=False))
     assert "cp1251.py" in message
     assert "not valid UTF-8" in message
+
+
+# ---- the platform_tools opt-in contract (arch §8.2, AD-15) ----
+
+
+def _opt_in_factory(
+    recorded: list[frozenset[str]],
+) -> loader_module.PlatformToolsetFactory:
+    """Factory serving one opt-in tool (``http_race``) plus a base tool."""
+
+    def factory(
+        module_name: str,
+        declared_event_types: frozenset[str],
+        declared_platform_tools: frozenset[str] = frozenset(),
+    ) -> dict[str, Callable[..., str]]:
+        del module_name, declared_event_types
+        recorded.append(declared_platform_tools)
+
+        async def base_tool() -> str:
+            """Base platform tool every module receives."""
+            return "{}"
+
+        async def http_race() -> str:
+            """The opt-in burst tool."""
+            return "{}"
+
+        # Mirrors the real tool's AD-7 declaration: the gate matrix and the
+        # issue-38 gate check resolve the risk class from the toolset entry.
+        http_race.swarmy_risk_class = "verify"
+
+        toolset: dict[str, Callable[..., str]] = {"base_tool": base_tool}
+        if "http_race" in declared_platform_tools:
+            toolset["http_race"] = http_race
+        return toolset
+
+    return factory
+
+
+def test_platform_tools_opt_in_reaches_the_toolset(tmp_path: Path) -> None:
+    """A declared opt-in tool joins the module toolset and its gate matrix."""
+    root = tmp_path / "agents"
+    _make_module(root, "racer", frontmatter="platform_tools:\n  - http_race")
+    recorded: list[frozenset[str]] = []
+    registry = ModuleLoader(
+        user_dirs=[root],
+        platform_toolset_factory=_opt_in_factory(recorded),
+        include_builtins=False,
+    ).load()
+    module = registry.get("racer")
+    assert "http_race" in recorded[0]
+    gates: Mapping[str, bool] = module.subagent["interrupt_on"]  # type: ignore[assignment]
+    assert "http_race" in gates
+
+
+@pytest.mark.parametrize(
+    ("entry", "fragment"),
+    [
+        ("http_get", "not an opt-in platform tool"),
+        ("nope", "not an opt-in platform tool"),
+    ],
+)
+def test_platform_tools_unknown_entry_is_a_load_problem(
+    tmp_path: Path, entry: str, fragment: str
+) -> None:
+    """Only engine-declared opt-in tools are accepted (fail-fast, AD-15)."""
+    root = tmp_path / "agents"
+    _make_module(root, "badopt", frontmatter=f"platform_tools:\n  - {entry}")
+    message = _load_error_message(
+        ModuleLoader(user_dirs=[root], include_builtins=False)
+    )
+    assert fragment in message
+    assert entry in message
+
+
+def test_platform_tools_duplicate_entry_is_a_load_problem(tmp_path: Path) -> None:
+    """A repeated opt-in entry is a load problem, not a silent dedup."""
+    root = tmp_path / "agents"
+    _make_module(
+        root,
+        "dupopt",
+        frontmatter="platform_tools:\n  - http_race\n  - http_race",
+    )
+    message = _load_error_message(ModuleLoader(user_dirs=[root], include_builtins=False))
+    assert "more than once" in message
+
+
+def test_interrupt_on_without_platform_tools_declaration_fails(tmp_path: Path) -> None:
+    """A gate on an undeclared opt-in tool is 'not a tool of this module' (F-4)."""
+    root = tmp_path / "agents"
+    _make_module(root, "gateless", frontmatter="interrupt_on:\n  http_race: true")
+    message = _load_error_message(ModuleLoader(user_dirs=[root], include_builtins=False))
+    assert "interrupt_on names 'http_race'" in message
+
+
+@pytest.mark.parametrize(
+    "event_type",
+    ["RaceBurstExecuted", "GuardrailBlocked", "OperatorDecision", "OutboundSecretWarn"],
+)
+def test_platform_only_event_declaration_is_a_load_problem(
+    tmp_path: Path, event_type: str
+) -> None:
+    """Issue 32: declaring a platform-owned type in ``events`` fails the load.
+
+    Without the ownership rule the manifest ``events`` list would *grant*
+    the module's (prompt-injectable) LLM ``emit_event`` rights over audit
+    rows the platform owns — flipping the allowlist from a restriction into
+    a forgery surface. The data-record built-ins (``FindingCandidate`` and
+    friends) stay declarable: they are the §8.4 module record surface.
+    """
+    root = tmp_path / "agents"
+    _make_module(root, "auditor", frontmatter=f"events:\n  - {event_type}")
+    message = _load_error_message(ModuleLoader(user_dirs=[root], include_builtins=False))
+    assert f"declared event type {event_type!r} is platform-only" in message
+
+
+def test_opt_in_tool_without_gate_fails_under_yolo(tmp_path: Path) -> None:
+    """Issue 38: a verify-class opt-in must carry its own gate under ``yolo``.
+
+    ``http_race`` is deliberately exempt from per-host spacing; the
+    module-added ``interrupt_on`` entry is the only control bounding it
+    under ``yolo`` (the profile gates destructive only). A module that
+    opts in without declaring the gate is a fail-open load — rejected
+    here instead.
+    """
+    root = tmp_path / "agents"
+    _make_module(root, "racer", frontmatter="platform_tools:\n  - http_race")
+    recorded: list[frozenset[str]] = []
+    message = _load_error_message(
+        ModuleLoader(
+            user_dirs=[root],
+            platform_toolset_factory=_opt_in_factory(recorded),
+            include_builtins=False,
+            strictness="yolo",
+        )
+    )
+    assert "opts into the 'verify'-class platform tool 'http_race'" in message
+    assert "declares no interrupt_on gate" in message
+
+
+def test_opt_in_tool_with_gate_loads_under_yolo(tmp_path: Path) -> None:
+    """Issue 38 positive control: the declared gate keeps the load clean."""
+    root = tmp_path / "agents"
+    _make_module(
+        root,
+        "gated-racer",
+        frontmatter="platform_tools:\n  - http_race\ninterrupt_on:\n  http_race: true",
+    )
+    recorded: list[frozenset[str]] = []
+    registry = ModuleLoader(
+        user_dirs=[root],
+        platform_toolset_factory=_opt_in_factory(recorded),
+        include_builtins=False,
+        strictness="yolo",
+    ).load()
+    gates: Mapping[str, bool] = registry.get("gated-racer").subagent[  # type: ignore[assignment]
+        "interrupt_on"
+    ]
+    assert gates["http_race"] is True
+
+
+def test_opt_in_tool_registers_once_across_modules(tmp_path: Path) -> None:
+    """First occurrence per name wins; a second declaring module adds nothing (AD-15)."""
+    root = tmp_path / "agents"
+    _make_module(root, "racer_a", frontmatter="platform_tools:\n  - http_race")
+    _make_module(root, "racer_b", frontmatter="platform_tools:\n  - http_race")
+    recorded: list[frozenset[str]] = []
+    tool_registry = loader_module.ToolRegistry()
+    ModuleLoader(
+        user_dirs=[root],
+        platform_toolset_factory=_opt_in_factory(recorded),
+        tool_registry=tool_registry,
+        include_builtins=False,
+    ).load()
+    assert "http_race" in tool_registry.names()
+    assert len([name for name in tool_registry.names() if name == "http_race"]) == 1
+
+
+def test_pre_registered_platform_tool_is_not_recollected(tmp_path: Path) -> None:
+    """A platform-owned pre-registration (the composition) is skipped, not duplicated."""
+    root = tmp_path / "agents"
+    _make_module(root, "racer", frontmatter="platform_tools:\n  - http_race")
+    recorded: list[frozenset[str]] = []
+    tool_registry = loader_module.ToolRegistry()
+
+    async def pre_registered() -> str:
+        """Composition-registered ``http_race`` stand-in."""
+        return "{}"
+
+    tool_registry.register_many(
+        [
+            loader_module.ToolSpec(
+                name="http_race",
+                fn=pre_registered,
+                owner=loader_module.PLATFORM_OWNER,
+                source=loader_module.BUILTIN_SOURCE,
+            )
+        ]
+    )
+    ModuleLoader(
+        user_dirs=[root],
+        platform_toolset_factory=_opt_in_factory(recorded),
+        tool_registry=tool_registry,
+        include_builtins=False,
+    ).load()
+    assert tool_registry.entry("http_race").fn is pre_registered

@@ -392,7 +392,7 @@ class ApprovalCard(Vertical):
         text.append("⏸ ", style=f"bold {WARNING}")
         text.append_text(view.display(item.tool))
         text.append(f" · approval 1 of {self.count} pending", style="bold")
-        headline = key_arg(item.args_digest)
+        headline = key_arg(item.args_digest, item.tool)
         if headline:
             text.append(" · ")
             text.append_text(view.display(headline))

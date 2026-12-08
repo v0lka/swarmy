@@ -384,7 +384,7 @@ async def test_facade_session_summary_projects_the_header(delegating_session: Se
     assert summary.scope == ("ip_subnet=127.0.0.1/32", "scheme=http")
     assert (summary.profile, summary.mode, summary.model) == ("normal", "interactive", "default")
     # the shipped reference modules + the fixture module + the virtual generalist
-    assert summary.modules == ("crawler", "facmod", "generalist", "xss-detector")
+    assert summary.modules == ("crawler", "facmod", "generalist", "race-detector", "xss-detector")
     assert summary.session_dir == str(session.session_dir)
     assert summary.uptime_s >= 0.0
     assert summary.budget_used == 0

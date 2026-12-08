@@ -1,8 +1,9 @@
 """Event taxonomy tests: registry coverage, validation, envelope (T1.3.1).
 
-Acceptance criteria under test: the registry holds all 15 built-in types of
-arch §5.5 plus the platform ``OutboundSecretWarn`` dock and the ``SubagentNudged``
-nudge audit type, duplicate/non-model
+Acceptance criteria under test: the registry holds all 16 built-in types of
+arch §5.5 — including the platform ``OutboundSecretWarn`` dock, the
+``SubagentNudged`` nudge audit type and the ``RaceBurstExecuted`` burst audit
+type — duplicate/non-model
 registration fails loudly, ``create`` rejects invalid payloads, and the
 envelope defaults ``correlation_id`` to ``""``.
 """
@@ -30,6 +31,7 @@ from swarmy.events.models import (
     OperatorDecisionPayload,
     OperatorMessagePayload,
     OutboundSecretWarnPayload,
+    RaceBurstExecutedPayload,
     ScopeChangedPayload,
     SubagentNudgedPayload,
     TargetSetPayload,
@@ -56,6 +58,7 @@ _BUILTIN_TYPES: frozenset[str] = frozenset(
         "OperatorDecision",
         "OutboundSecretWarn",
         "SubagentNudged",
+        "RaceBurstExecuted",
     }
 )
 
@@ -376,3 +379,23 @@ def test_reset_allows_re_registration_of_a_dropped_name() -> None:
     assert EVENT_TYPES["ProbeReloadEvent"] is ProbeV2Payload
     EventRegistry.reset()  # leave the built-in taxonomy for the other tests
     assert set(EVENT_TYPES) == _BUILTIN_TYPES
+
+
+def test_race_burst_executed_payload_round_trips() -> None:
+    """AD-15: the burst audit is a registered built-in with the documented shape."""
+    payload = RaceBurstExecutedPayload(
+        n=3,
+        technique="last-byte",
+        host="app.example.com",
+        release_jitter_ms=2,
+        delays_ms=[0, 0, 50],
+        statuses=[200, 200, None],
+        evidence_ids=[1, 2, None],
+    )
+    dumped = payload.model_dump(mode="json")
+    restored = EventRegistry.create("RaceBurstExecuted", dumped)
+    assert isinstance(restored, RaceBurstExecutedPayload)
+    assert restored.statuses == [200, 200, None]
+    assert EventRegistry.get("RaceBurstExecuted") is RaceBurstExecutedPayload
+    with pytest.raises(ValueError, match="extra"):  # unknown keys are rejected (_STRICT)
+        RaceBurstExecutedPayload.model_validate({**dumped, "extra": 1})

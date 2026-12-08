@@ -122,3 +122,102 @@ def test_hop_record_carries_raw_hop_traffic() -> None:
         )
     with pytest.raises(ValidationError):
         hop.hop = 2  # frozen: raw traffic is immutable
+
+
+def test_race_request_and_record_validation() -> None:
+    """Race models are strict: unknown keys fail, group bounds are the engine's."""
+    from swarmy.tools.http.models import RaceBurstRecord, RaceOutcomeRecord, RaceRequest
+
+    request = RaceRequest(method="POST", url="http://app.example.com/coupon", body="code=1")
+    assert request.method == "POST"
+    assert request.headers == {}
+    with pytest.raises(ValidationError):
+        RaceRequest(method="GET", url="http://app.example.com/", body=None, unknown=1)  # type: ignore[call-arg]
+    with pytest.raises(ValidationError):
+        RaceRequest(method="TRACE", url="http://app.example.com/")  # type: ignore[arg-type]
+
+    outcome = RaceOutcomeRecord(
+        request_id="r1",
+        status=None,
+        reason="",
+        headers={},
+        body_preview="",
+        body_bytes=0,
+        elapsed_ms=3,
+        release_delay_ms=0,
+        error="transport failure",
+    )
+    assert outcome.evidence_id is None
+    record = RaceBurstRecord(
+        technique="last-byte",
+        n=1,
+        host="app.example.com",
+        release_jitter_ms=0,
+        completion_order=[0],
+        requests=[outcome],
+    )
+    assert record.requests[0].status is None
+    with pytest.raises(ValidationError):
+        RaceBurstRecord(
+            technique="single-packet",  # not a v1 technique (RC-1 seam)
+            n=1,
+            host="h",
+            release_jitter_ms=0,
+            completion_order=[0],
+            requests=[outcome],
+        )
+
+
+def test_race_request_rejects_wire_unsafe_headers() -> None:
+    """Issue 1: CR/LF/NUL and non-token names are argument errors at the model.
+
+    The raw-socket burst path has no h11 to reject them fail-closed, so the
+    model boundary makes the smuggling vector unrepresentable — visible in
+    the LLM-facing schema errors, before any connection opens.
+    """
+    from swarmy.tools.http.models import RaceRequest
+
+    with pytest.raises(ValidationError, match="wire-safe"):
+        RaceRequest(
+            method="GET",
+            url="http://app.example.com/",
+            headers={"x-probe": "v\r\nX-Smuggled: 1"},
+        )
+    with pytest.raises(ValidationError, match="wire-safe"):
+        RaceRequest(
+            method="GET",
+            url="http://app.example.com/",
+            headers={"bad name:": "v"},  # spaces/colon are not token chars
+        )
+    with pytest.raises(ValidationError, match="wire-safe"):
+        RaceRequest(
+            method="GET",
+            url="http://app.example.com/",
+            headers={"x-nul": "v\x00"},
+        )
+
+
+def test_race_request_rejects_masked_reference_in_url() -> None:
+    """Issue 16: the URL channel carries no secret references (fail-fast).
+
+    URL parsing percent-encodes a ``<masked:secret-name>`` reference before
+    the substitution seam can see it, so one is rejected at the model
+    boundary with a message naming the working channels — a dangling
+    reference must never leak to the target as a placeholder.
+    """
+    from swarmy.tools.http.models import RaceRequest
+
+    with pytest.raises(ValidationError, match="masked:secret-name"):
+        RaceRequest(method="GET", url="http://app.example.com/reset?token=<masked:reset_token>")
+    # the percent-encoded form (what URL normalization produces) is caught too
+    with pytest.raises(ValidationError, match="masked:secret-name"):
+        RaceRequest(method="GET", url="http://app.example.com/reset?token=%3cmasked:reset_token%3e")
+    # references keep working in the fields the substitution seam resolves
+    request = RaceRequest(
+        method="GET",
+        url="http://app.example.com/reset",
+        headers={"authorization": "Bearer <masked:reset_token>"},
+        query={"token": "<masked:reset_token>"},
+        body="token=<masked:reset_token>",
+    )
+    assert request.headers["authorization"].endswith("<masked:reset_token>")

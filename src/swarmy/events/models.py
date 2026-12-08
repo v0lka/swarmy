@@ -2,9 +2,9 @@
 
 Every event of the session is one ``EventEnvelope`` carrying a typed payload
 model; the ``EventRegistry`` is the *single* place mapping the ``"TypeName"``
-string to that payload class (arch §5.2). The 15 built-in types of the v0.1
+string to that payload class (arch §5.2). The 16 built-in types of the v0.1
 taxonomy (arch §5.5 + the platform ``OutboundSecretWarn`` dock + the operator
-nudge ``SubagentNudged``) are
+nudge ``SubagentNudged`` + the ``RaceBurstExecuted`` burst audit) are
 registered at import time; module-defined payload classes register
 themselves the same way when their module loads (§8.4).
 
@@ -77,8 +77,8 @@ class EventEnvelope(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# The 15 payload models of the v0.1 taxonomy (arch §5.5 + OutboundSecretWarn
-# + SubagentNudged).
+# The 16 payload models of the v0.1 taxonomy (arch §5.5 + OutboundSecretWarn
+# + SubagentNudged + RaceBurstExecuted).
 # ---------------------------------------------------------------------------
 
 _STRICT = ConfigDict(extra="forbid")  # unknown keys are rejected (arch §5.5)
@@ -250,10 +250,11 @@ class OutboundSecretWarnPayload(BaseModel):
     outgoing request's headers, body or query parameters. The warn never
     blocks the request (the operator passed the credential deliberately);
     it exists so the audit receipt chain (ASI10) records the leak attempt.
-    Registered as a built-in type (the 14th when added; the taxonomy has 15
-    since D47 added ``SubagentNudged``) so every journal row is decodable
-    (consolidated review #29 ↔ F-5: an unregistered platform type used to
-    brick resume/report/TUI decoding of the whole session).
+    Registered as a built-in type (the 14th when added; the taxonomy has 16
+    since D47 added ``SubagentNudged`` and D52 added ``RaceBurstExecuted``)
+    so every journal row is decodable (consolidated review #29 ↔ F-5: an
+    unregistered platform type used to brick resume/report/TUI decoding of
+    the whole session).
     """
 
     model_config = _STRICT
@@ -262,6 +263,28 @@ class OutboundSecretWarnPayload(BaseModel):
     request_id: str  # client request id (CSPRNG uuid4 hex)
     secret_names: list[str]  # operator secret *names* whose values were seen
     locations: list[str]  # e.g. "header:authorization", "body", "query:token"
+
+
+class RaceBurstExecutedPayload(BaseModel):
+    """One synchronized ``http_race`` burst was executed (arch §5.5, AD-15).
+
+    Platform-emitted, unforgeable audit event of the burst contour: the
+    module's ``emit_event`` allowlist never carries it, so it cannot be
+    forged or suppressed by a module. ``release_jitter_ms`` is the honest
+    synchronization measure (max-min of the actual last-byte write instants);
+    ``statuses``/``evidence_ids`` carry one entry per request in group order
+    (``None`` status = a transport failure after the release).
+    """
+
+    model_config = _STRICT
+
+    n: int
+    technique: Literal["last-byte"]
+    host: str
+    release_jitter_ms: int
+    delays_ms: list[int]
+    statuses: list[int | None]  # per request, group order (None = transport failure)
+    evidence_ids: list[int | None]
 
 
 # ---------------------------------------------------------------------------
@@ -344,10 +367,10 @@ class EventRegistry:
         return payload_cls.model_validate(payload_data)
 
 
-#: The 15 built-in types of the v0.1 taxonomy (arch §5.5 plus the platform
-#: ``OutboundSecretWarn`` dock and the ``SubagentNudged`` nudge audit type),
-#: registered at import time — importing this module is the bootstrap of the
-#: taxonomy.
+#: The 16 built-in types of the v0.1 taxonomy (arch §5.5 plus the platform
+#: ``OutboundSecretWarn`` dock, the ``SubagentNudged`` nudge audit type and
+#: the ``RaceBurstExecuted`` burst audit), registered at import time —
+#: importing this module is the bootstrap of the taxonomy.
 _BUILTINS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("TargetSet", TargetSetPayload),
     ("ScopeChanged", ScopeChangedPayload),
@@ -364,10 +387,35 @@ _BUILTINS: tuple[tuple[str, type[BaseModel]], ...] = (
     ("OperatorMessage", OperatorMessagePayload),
     ("OperatorDecision", OperatorDecisionPayload),
     ("OutboundSecretWarn", OutboundSecretWarnPayload),
+    ("RaceBurstExecuted", RaceBurstExecutedPayload),
 )
 
 for _name, _payload_cls in _BUILTINS:
     EventRegistry.register(_name, _payload_cls)
+
+#: Built-in types only the platform may append (issues 27/32 of the race
+#: review): the audit and control rows whose payload docstrings promise
+#: "platform-emitted, unforgeable" — ``RaceBurstExecuted``, the guardrail
+#: deny trail, the outbound-secret warns, the operator/HITL decisions and
+#: the engine's own lifecycle rows. ``make_emit_tool`` rejects them for
+#: every non-PLATFORM source (module, orchestrator), so a prompt-injected
+#: agent cannot forge a burst-audit row or fabricate an operator decision.
+#: The data-record built-ins (``FindingCandidate`` and friends) stay
+#: module-declarable: they are the module-facing record surface of §8.4.
+PLATFORM_ONLY_EVENT_TYPES: frozenset[str] = frozenset(
+    {
+        "TargetSet",
+        "ScopeChanged",
+        "GuardrailBlocked",
+        "TaskRequested",
+        "TaskCompleted",
+        "SubagentNudged",
+        "OperatorMessage",
+        "OperatorDecision",
+        "OutboundSecretWarn",
+        "RaceBurstExecuted",
+    }
+)
 
 
 class UnknownEventPayload(BaseModel):
@@ -393,6 +441,7 @@ class UnknownEventPayload(BaseModel):
 
 __all__ = [
     "EVENT_TYPES",
+    "PLATFORM_ONLY_EVENT_TYPES",
     "AttackTreeUpdatedPayload",
     "EndpointUpdatedPayload",
     "EndpointsDiscoveredPayload",
@@ -407,6 +456,7 @@ __all__ = [
     "OperatorDecisionPayload",
     "OperatorMessagePayload",
     "OutboundSecretWarnPayload",
+    "RaceBurstExecutedPayload",
     "ScopeChangedPayload",
     "SubagentNudgedPayload",
     "TargetSetPayload",

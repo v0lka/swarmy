@@ -71,8 +71,19 @@ def test_step1_unknown_tool_class_uses_conservative_default() -> None:
 
 
 def test_default_budgets_match_arch_12_1() -> None:
-    """The conservative defaults equal the arch §12.1 config sample values."""
-    assert DEFAULT_BUDGETS == {"http_preview_bytes": 20_000, "memory_result_bytes": 8_000}
+    """The conservative defaults equal the arch §12.1 config sample values.
+
+    The two race classes (issue 46 of the race review) extend the canonical
+    pair: per-element previews at 2 KiB and the ``http_race`` envelope sized
+    >= n_max x (preview + record overhead) so the aggregate result stays
+    parseable.
+    """
+    assert DEFAULT_BUDGETS == {
+        "http_preview_bytes": 20_000,
+        "memory_result_bytes": 8_000,
+        "race_preview_bytes": 2_000,
+        "race_result_bytes": 72_000,
+    }
 
 
 def test_step1_non_positive_budget_rejected() -> None:

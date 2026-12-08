@@ -101,9 +101,19 @@ def _spoof_note(count: int) -> str:
 #: Conservative byte budgets for the tool classes named in arch §12.1
 #: (``context.budgets``). Tool classes without an entry fall back to
 #: :attr:`ProjectorConfig.default_budget_bytes`.
+#:
+#: The two race classes are sized together (issue 46 of the race review):
+#: every element preview is cut at ``race_preview_bytes`` and the whole
+#: ``http_race`` envelope at ``race_result_bytes`` ≥ 30 x (preview + record
+#: overhead), so the worst-case n=30 group's aggregate result — the string
+#: the module's diff step must parse — never sees its JSON cut mid-structure.
+#: Both are still an order of magnitude below the sequential-baseline
+#: equivalent (n x ``http_preview``).
 DEFAULT_BUDGETS: Final[dict[str, int]] = {
     "http_preview_bytes": 20_000,
     "memory_result_bytes": 8_000,
+    "race_preview_bytes": 2_000,
+    "race_result_bytes": 72_000,
 }
 
 #: Budget applied to a tool class with no explicit entry (arch §6.8:

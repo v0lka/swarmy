@@ -23,6 +23,11 @@ from tests.helpers.fake_models import ScriptedChatModel, final_reply, one_shot_m
 
 from swarmy.core.config import ScopeEntries, SecretsConfig, SessionConfig, TargetConfig
 from swarmy.core.session import Session, SessionError, SessionExistsError
+from swarmy.events.models import (
+    EventSource,
+    OutboundSecretWarnPayload,
+    RaceBurstExecutedPayload,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -126,6 +131,53 @@ async def test_approval_digest_is_masked_unwrapped_json(
         await session.close()
 
 
+async def test_race_events_journal_rows_carry_the_burst_provenance(
+    tmp_path: Path, model: ScriptedChatModel
+) -> None:
+    """Issue 8: the burst audit rows are stamped ``http-race``, not ``core.session``.
+
+    ``_race_events`` must bind its *own* platform emit (mirroring the
+    ``"http-client"`` convention of the client adapter): an audit consumer
+    grouping platform events by ``source_detail`` has to distinguish
+    burst-audit rows from the generic session contour, and the adapter's
+    own docstring promises exactly this (disdoc E4). The burst-originated
+    outbound-secret warn must not ride the client's ``http-client`` stamp
+    either — its payload already carries ``tool_name="http_race"``.
+    """
+    session = await Session.open(config=_config(tmp_path), session_dir=tmp_path / "s", model=model)
+    try:
+        race_events = session._race_events(session._require_emit())
+        await race_events.race_burst_executed(
+            RaceBurstExecutedPayload(
+                n=2,
+                technique="last-byte",
+                host="app.example.com",
+                release_jitter_ms=3,
+                delays_ms=[0, 0],
+                statuses=[200, None],
+                evidence_ids=[None, None],
+            )
+        )
+        await race_events.outbound_secret_warn(
+            OutboundSecretWarnPayload(
+                tool_name="http_race",
+                request_id="abc123",
+                secret_names=["api_key"],
+                locations=["header:authorization"],
+            )
+        )
+        bursts = await session.reader.by_type("RaceBurstExecuted")
+        assert len(bursts) == 1
+        assert bursts[0].source is EventSource.PLATFORM
+        assert bursts[0].source_detail == "http-race"
+        warns = await session.reader.by_type("OutboundSecretWarn")
+        assert len(warns) == 1
+        assert warns[0].source is EventSource.PLATFORM
+        assert warns[0].source_detail == "http-race"
+    finally:
+        await session.close()
+
+
 async def test_open_with_empty_builtin_agents_fails_fast(
     tmp_path: Path, model: ScriptedChatModel, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -186,11 +238,11 @@ async def test_graph_compiles_and_checkpointer_tables_appear(
     )
     try:
         # the graph compiled with the loaded subagent roster: the dummy
-        # fixture plus the two built-in reference modules (arch §8.7) plus the
-        # platform virtual generalist (arch §8.8)
+        # fixture plus the built-in modules (arch §8.7, incl. race-detector) plus
+        # the platform virtual generalist (arch §8.8)
         assert session.engine.graph is not None
-        assert len(session.modules) == 4
-        assert len(session.modules.modules()) == 3
+        assert len(session.modules) == 5
+        assert len(session.modules.modules()) == 4
         assert "dummy" in session.modules
         assert "generalist" in session.modules
         # the orchestrator prompt carries the generalist roster entry and the

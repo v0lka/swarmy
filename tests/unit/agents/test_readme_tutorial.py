@@ -95,7 +95,9 @@ class TestTutorialMatchesCode:
 
 
 def _production_shape_toolset(
-    module_name: str, declared_events: frozenset[str]
+    module_name: str,
+    declared_events: frozenset[str],
+    declared_platform_tools: frozenset[str] = frozenset(),
 ) -> dict[str, object]:
     """The platform toolset names of a production session (arch §6.1)."""
 
@@ -119,4 +121,6 @@ def _production_shape_toolset(
     toolset: dict[str, object] = dict.fromkeys(names, stub)
     if declared_events:
         toolset["emit_event"] = stub
+    for tool_name in declared_platform_tools:
+        toolset[tool_name] = stub
     return toolset

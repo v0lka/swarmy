@@ -129,3 +129,23 @@ def test_utc_timestamps_accepted_with_offset() -> None:
         created_at=aware,
     )
     assert finding.created_at.utcoffset() is not None
+
+
+def test_finding_type_race_round_trips_through_models() -> None:
+    """D52: ``FindingType.RACE`` is an open-set value accepted by the models."""
+    from swarmy.events.models import FindingCandidatePayload
+    from swarmy.memory.models import FindingDraft, FindingType
+
+    assert FindingType.RACE == "race"
+    draft = FindingDraft(
+        type=FindingType.RACE,
+        severity=Severity.MEDIUM,
+        title="Coupon race",
+        description="d",
+        created_by="race-detector",
+    )
+    assert draft.type is FindingType.RACE
+    payload = FindingCandidatePayload(
+        finding_id=1, finding_type=FindingType.RACE, endpoint_ref=None, evidence_refs=[]
+    )
+    assert payload.finding_type is FindingType.RACE

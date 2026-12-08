@@ -23,6 +23,7 @@ from textual.widgets import Button, DataTable, RichLog, Static
 
 from swarmy.core.config import PolicySpec
 from swarmy.events.models import (
+    EVENT_TYPES,
     EndpointsDiscoveredPayload,
     EventEnvelope,
     EventSource,
@@ -55,6 +56,12 @@ if TYPE_CHECKING:
     from pydantic import BaseModel
 
 pytestmark = pytest.mark.unit
+
+#: Snapshot of the registry at collection (import) time: the built-in
+#: taxonomy. Module event types register only at loader-``load()`` time in
+#: later tests of the same process, so this set is exactly the built-ins
+#: the Activity group map must cover (issue 28 drift guard).
+_BUILTIN_EVENT_NAMES: frozenset[str] = frozenset(EVENT_TYPES)
 
 #: A local-time stamp: the feed renders ``ts.astimezone()`` (the header clock's
 #: zone), so the expected ``HH:MM:SS`` is pinned in the test's own zone.
@@ -351,6 +358,28 @@ def test_feed_group_covers_the_taxonomy_and_the_http_prefix() -> None:
         feed_group("HttpRequest") == feed_group("HTTPResponse") == feed_group("http_get") == "http"
     )
     assert feed_group("PageFetched") == "other"
+
+
+def test_feed_group_covers_every_builtin_type() -> None:
+    """Issue 28 drift guard: no built-in taxonomy type falls to ``other``.
+
+    ``RaceBurstExecuted`` initially landed in ``other`` — a group no filter
+    chip selects and no style colors, so every burst's audit row vanished
+    under the **http** filter and rendered uncolored under ``all``. The
+    hand-picked map test could not catch the drift because it pinned a
+    list instead of the taxonomy; this test iterates the registry snapshot
+    taken at collection time (module types register only at load time, in
+    later tests) and asserts every built-in has a *styled* group.
+    """
+    for event_type in _BUILTIN_EVENT_NAMES:
+        group = feed_group(event_type)
+        assert group in {"task", "guardrail", "memory", "operator", "http"}, (
+            f"built-in event type {event_type!r} lands in the unreachable, "
+            f"uncolored group {group!r} (issue 28: no filter chip selects it)"
+        )
+    # The regression pin of this issue: the burst audit row rides with the
+    # network rows it reconciles (AD-15).
+    assert feed_group("RaceBurstExecuted") == "http"
 
 
 # ---------------------------------------------------------------------------

@@ -331,7 +331,7 @@ Rules:
 
 ### 4.4. `--agents-dir` and where modules live
 
-- **Built-in** modules (`crawler`, `xss-detector`) are always loaded from the
+- **Built-in** modules (`crawler`, `xss-detector`, `race-detector`) are always loaded from the
   shipped `agents/` directory (`swarmy/agents` in the wheel).
 - **User** directories are connected either by the `--agents-dir PATH` flag
   (repeatable; **overrides** the config's `agents_dirs`) or by the config's
@@ -737,7 +737,7 @@ determinism):
 |-------|-------|-----------|
 | `passive` | reading the target/platform | the default for **platform** tools (`http_get`, `memory_*` incl. `update_finding_status`, `emit_event`, `session_info`, `generate_report`); a module tool is passive only when its author declares it — an undeclared module tool defaults to `destructive` (§11.5) |
 | `network-write` | requests that modify the target | `http_post`, `http_put`, `http_delete` (the class is declared by the platform per tool name; each tool has a fixed method) |
-| `verify` | exploitation checks | explicit declaration via an attribute/the module config (no shipped tool declares it) |
+| `verify` | exploitation checks | explicit declaration via an attribute/the module config — `http_race`, the synchronized burst, is the shipped example (opt-in for the `race-detector` module) |
 | `destructive` | potentially breaking operations | explicit declaration — and the fallback for an undeclared module tool; the tools of configured MCP servers (`mcp-<n>_<tool>`, §4.2) are platform tools of this class under every profile |
 
 ### 7.2. Strictness profiles
@@ -753,11 +753,23 @@ The profile defines which classes require operator approval:
 Every gated tool gets the decision set `approve / edit / reject` (the L0
 `respond` decision is not used — reject/edit form the feedback to the agent).
 
+**`http_race` — the synchronized burst.** A `race-detector` burst pauses for
+approval under **every** profile, including `yolo` (the module adds the gate;
+the profile matrix alone would leave `verify` ungated there). The card shows
+the group: its size (2–30), the target host, and the per-request delays when
+the module aligns a multi-endpoint window. Approving authorizes that one
+group; the engine bounds a session to 10 groups, each counted against the
+request budget, and a group larger than the session concurrency or the
+remaining budget is refused outright. A multi-session group passes different
+`<masked:secret-name>` references per request — the card and the journal show
+the references, never the values; the evidence files carry the resolved
+traffic.
+
 ### 7.3. Autonomy modes
 
 | Mode | Behavior |
 |-------|-----------|
-| `interactive` (default) | on top of the profile gates, for the **orchestrator's own** tool calls it adds: (a) the `verify`+`destructive` lane — gated **regardless of the profile**; (b) "significant forks" — in v0.1 this is `update_finding_status` (moving a finding to `verified`/`rejected`). That is, even with the `yolo` profile the orchestrator confirms verification calls. Known v0.1 limitation: subagent graphs are gated by the profile matrix only, so a subagent's `update_finding_status` (or any `verify`-class call) is not gated by the mode |
+| `interactive` (default) | on top of the profile gates, for the **orchestrator's own** tool calls it adds: (a) the `verify`+`destructive` lane — gated **regardless of the profile**; (b) "significant forks" — in v0.1 this is `update_finding_status` (moving a finding to `verified`/`rejected`). That is, even with the `yolo` profile the orchestrator confirms verification calls. Known v0.1 limitation: subagent graphs are gated by the profile matrix only, so a subagent's `update_finding_status` (or any `verify`-class call) is not gated by the mode — a module that carries such a tool adds its own `interrupt_on` gate (the `race-detector` module does for `http_race`) |
 | `mission` | only the profile gates: `yolo mission` — gates only on `destructive`; the orchestrator swarms on its own, the operator observes and may intervene |
 
 The mode can be switched on the fly through the `Session.set_mode` seam (v0.1
@@ -1018,6 +1030,7 @@ The journal is append-only; the journal write happens **before** fan-out to subs
 | `OperatorMessage` | platform (TUI) | `text_digest` |
 | `OperatorDecision` | platform (TUI) | `request_id`, `decision: approve/edit/reject`, `edited_args_digest?` |
 | `SubagentNudged` | platform (TUI) | `correlation_id`, `subagent`, `nudge_digest`, `origin: operator`, `status` — the audit row of a nudge to a running delegation (§6.2), journaled before the text is queued for its next model call |
+| `RaceBurstExecuted` | platform (`http_race`) | `n`, `technique: "last-byte"`, `host`, `release_jitter_ms`, `delays_ms[]`, `statuses[]`, `evidence_ids[]` — one synchronized burst was executed (§7.2); platform-emitted, cannot be forged via `emit_event` |
 
 Events are created **only** by the platform or the `emit_event` tool — modules have no
 direct access to the bus/journal, and forging `source` is impossible. When a
@@ -1035,7 +1048,7 @@ Entities (Pydantic v2, tables in `memory.sqlite`): `Target`, `ScopeEntry`,
   `research_status: undiscovered/probed/analyzed`, `out_of_scope`, `notes`,
   parameters `name/location(query|body|header)/type/examples`;
   dedup by `(host, method, path)`;
-- `Finding`: `type` (`xss`/`sqli`/`auth` in v0.1), `status`
+- `Finding`: `type` (`xss`/`sqli`/`auth`/`race` in v0.1), `status`
   (`candidate/verified/rejected`), **mandatory** `severity`
   (`critical/high/medium/low/info`), optional `cvss_vector`,
   `endpoint_ref`, `evidence_refs`, `title`, `description`, `reproduction[]`,
@@ -1119,8 +1132,8 @@ be regenerated during the session as many times as needed.
 This is the core of extensibility (adding a module requires no engine changes). A module is
 a directory with declarative files and optional Python tools; below is the
 **complete** contract, verified against the implementation
-(`src/swarmy/modules/`). The reference implementations are the built-in `crawler` and `xss-detector`
-(§12): they are written to this same contract (dogfooding).
+(`src/swarmy/modules/`). The reference implementations are the built-in `crawler`, `xss-detector` and
+`race-detector` (§12): they are written to this same contract (dogfooding).
 
 ### 11.1. Directory structure
 
@@ -1167,12 +1180,23 @@ result: my-detector/tools/result.py:MyResult   # optional; see §11.7
 | `model` | `"provider:model"` | no | `SubAgent["model"]` |
 | `mode` | `isolated` \| `fork` | no | delegation context; `fork` inherits the parent's context/skills |
 | `interrupt_on` | `dict[tool, bool]` | no | merged on top of the profile gates, **add-only**: `true` gates the tool regardless of profile (even `yolo`); `false` is a no-op for a tool the profile already leaves ungated and is a **load error** for a profile-gated tool (operator primacy). The key must name a tool of this subagent's toolset (platform or own), otherwise load error. Decisions are always approve/edit/reject |
-| `events` | `list[str]` | no | checked against the event registry at load: an unregistered type = error |
+| `events` | `list[str]` | no | checked against the event registry at load: an unregistered type = error; platform-only types (`RaceBurstExecuted`, `Task*`, …) are rejected here and by `emit_event` |
+| `platform_tools` | `list[str]` | no | opt-in platform tools beyond the default set — v1: `http_race` only (the synchronized `verify`-class burst, §7.2); unknown, non-opt-in or duplicate entries are load errors; a module opting into a `verify`/`destructive`-class tool the profile leaves ungated must declare its `interrupt_on` gate |
 | `guardrails` | str (path) | no | path to `guardrails.yaml` (default `./guardrails.yaml`) |
 | `result` | `"<module>/tools/result.py:ClassName"` | no | class → `SubAgent["response_format"]` (typed task result) |
 
 `tools` and `skills` are **not declared** in the frontmatter — the loader picks up the directories
 automatically.
+
+The `platform_tools` opt-in in full (the only v1 entry; see §7.2 and the
+`race-detector` reference module, §12.3):
+
+```yaml
+platform_tools:
+  - http_race          # the only v1 opt-in entry: the synchronized verify-class burst
+interrupt_on:
+  http_race: true      # the module-added gate (required when the profile leaves the tool ungated)
+```
 
 ### 11.3. How to write the system prompt
 
@@ -1207,9 +1231,13 @@ the session start is aborted):
 | Platform-tool prefixes are forbidden in names: `memory_*`, `event_*`, `session_*` | tool registry (collisions are collected into a common fail-fast list) |
 | The tool name is unique among platform tools, the module's tools and other modules | tool registry |
 
-Network — **only** the platform `http_get/http_post/http_put/http_delete`:
-there are no direct sockets, neither legally nor via a workaround — module tools get
-data from the platform (`RequestSpec` on input, `ResponseRecord` on output).
+Network — **only** through the platform HTTP contour: the four wrappers
+`http_get/http_post/http_put/http_delete` (`RequestSpec` on input, `ResponseRecord`
+on output) are the default set of every subagent; a module declaring
+`platform_tools: [http_race]` additionally receives the synchronized burst `http_race`
+(§7.2 — a list of `RaceRequest` elements on input, one `RaceBurstRecord` on output).
+There are no direct sockets, neither legally nor via a workaround — the platform
+performs the network access.
 
 Recommendations (match the practice of the built-in modules):
 
@@ -1329,7 +1357,8 @@ and be a `BaseModel` subclass — otherwise fail-fast.
 
 ### 11.8. Platform tools: reference
 
-Every subagent gets the set (wiring in `session.py`):
+Every subagent gets the set below (wiring in `session.py`) — with one exception:
+`http_race` is **opt-in** (§11.2), issued only to a module that declares it:
 
 | Tool | Risk class | Signature / result |
 |------------|-------------|------------------------|
@@ -1337,10 +1366,11 @@ Every subagent gets the set (wiring in `session.py`):
 | `http_post` | network-write | `(url, body?, headers?, query?, evidence?, evidence_depth?) → JSON ResponseRecord` |
 | `http_put` | network-write | same as `http_post` |
 | `http_delete` | network-write | `(url, headers?, query?, evidence?, evidence_depth?) → JSON ResponseRecord` |
+| `http_race` | verify (opt-in) | `(requests: list[RaceRequest], technique="last-byte", per_request_delay_ms?, evidence=True) → JSON RaceBurstRecord` — the synchronized last-byte burst (§7.2); **not in the default set**: issued only to a module declaring `platform_tools: [http_race]`, never to the orchestrator |
 | `memory_search` | passive | `(query, entity_types?=["endpoints"\|"findings"\|"facts"\|"notes"], limit=20) → JSON array of {entity_type, id, title_snippet, score}` |
 | `memory_get` | passive | `(entity_type, id) → JSON of the entity` (types: `target`, `scope_entry`, `endpoint`, `parameter`, `finding`, `evidence`, `attack_node`, `attack_edge`, `note`, `fact`) |
 | `memory_upsert_endpoint` | passive | `(host, method, path, auth_requirements?, research_status?, out_of_scope?, notes?, parameters?) → JSON Endpoint`; dedup by `(host, method, path)`; `parameters` — `[{name, location: query\|body\|header, type?, examples?}]`; publishes `EndpointsDiscovered`/`EndpointUpdated` |
-| `memory_save_finding` | passive | `(type: xss\|sqli\|auth, severity, title, description, created_by, cvss_vector?, endpoint_ref?, evidence_refs?, reproduction?) → JSON Finding` (status=candidate); publishes `FindingCandidate`; non-existent `evidence_refs` = error |
+| `memory_save_finding` | passive | `(type: xss\|sqli\|auth\|race, severity, title, description, created_by, cvss_vector?, endpoint_ref?, evidence_refs?, reproduction?) → JSON Finding` (status=candidate); publishes `FindingCandidate`; non-existent `evidence_refs` = error |
 | `update_finding_status` | passive | `(finding_id, status: verified\|rejected, severity?, reason?) → JSON Finding`; the only way to change the status; publishes `FindingVerified`/`FindingRejected`. Not profile-gated in subagents; on the orchestrator graph `interactive` mode gates it as a significant fork (§7.3) |
 | `memory_link_attack_node` | passive | `(kind: precondition\|finding\|goal, title, description?, finding_ref?, edges?) → JSON AttackNode`; `edges` — `[{src, dst, kind: requires\|enables\|leads_to}]`, `src: null` or `dst: null` = the node being created; publishes `AttackTreeUpdated` (the node + one event per edge) |
 | `memory_add_fact` | passive | `(subject, predicate, obj, tags?, source?) → JSON Fact` (the triple `subject predicate object`) |
@@ -1621,7 +1651,8 @@ are designed for them (§9.3, §9.8):
 - [ ] no imports of `socket`/`urllib`/`http.client`/`httpx`/`aiohttp`/`requests`/`subprocess`, no `os.system`/`os.popen`/raw asyncio streams;
 - [ ] risk classes are set (`swarmy_risk_class` or `tool_classes`);
 - [ ] custom events: the class in `tools/event_models.py` + the name in `events`;
-- [ ] `emit_event` is used only with declared types;
+- [ ] `emit_event` is used only with declared types (platform-only types cannot be declared);
+- [ ] if the module needs the synchronized burst: `platform_tools: [http_race]` + the `interrupt_on` gate for it;
 - [ ] `guardrails.yaml`: ids are unique, condition is non-empty, regexes compile,
       `applies_to` — real tool names;
 - [ ] the prompt describes the method, boundaries, attitude to blocks and the final format;
@@ -1632,8 +1663,8 @@ are designed for them (§9.3, §9.8):
 
 ## 12. Built-in modules
 
-Both modules are reference implementations of the §11 contract (dogfooding). Read their sources
-as a reference: `agents/crawler/`, `agents/xss-detector/`.
+All three modules are reference implementations of the §11 contract (dogfooding). Read their sources
+as a reference: `agents/crawler/`, `agents/xss-detector/`, `agents/race-detector/`.
 
 ### 12.1. `crawler` — passive reconnaissance
 
@@ -1680,6 +1711,35 @@ as a reference: `agents/crawler/`, `agents/xss-detector/`.
   probe → analyze → classify → verify → record), then `update_finding_status`
   (`verified`/`rejected` with a reason).
 - **Tree protocol**: three nodes `precondition → enables → finding → leads_to → goal`.
+
+### 12.3. `race-detector` — blackbox race-condition detector
+
+- **Purpose**: finds and proves race conditions — limit overruns (TOCTOU),
+  rate-limit/lockout bypasses, multi-endpoint collisions, single-endpoint
+  misrouting — by differentiating a sequential baseline from a synchronized
+  last-byte burst; records only results it reproduced itself, with raw
+  evidence attached.
+- **Method** (from AGENT.md): **Predict** — `session_info` + `memory_search`
+  (endpoints), keeping candidates that edit persistent state under a
+  security-relevant control with collision potential → **Probe** — the
+  sequential baseline through `http_get`/`http_post`, then the synchronized
+  burst `http_race` (2–30 requests of one host, last-byte sync) →
+  `diff_group_responses` for status/body/timing/completion clues → **Prove** —
+  a minimized reproduction plus a state-after check, then
+  `memory_save_finding` (`type=race`) and `update_finding_status`.
+- **Own tool** (`tools/diff.py`): `diff_group_responses` — `passive` (a purely
+  local comparison of recorded responses; parses the envelopes it is given,
+  never raises on malformed input).
+- **Events**: `FindingCandidate` — published by the platform on
+  `memory_save_finding` (the module declares no `events`; see §11.2).
+- **Manifest**: the only built-in using the `platform_tools` opt-in —
+  `platform_tools: [http_race]` plus the module-added gate
+  `interrupt_on: {http_race: true}`: the burst is HITL-gated under **every**
+  profile, including `yolo` (§7.2). No `guardrails.yaml` — the module ships no
+  module rules of its own.
+- **Burst accounting** (§7.2): each burst charges the session budget ×n, holds
+  n limiter permits and takes one rate slot for the group; at most 10 groups
+  per session.
 
 ---
 
@@ -1733,7 +1793,7 @@ as a reference: `agents/crawler/`, `agents/xss-detector/`.
 
 | Class | `passive` | `network-write` | `verify` | `destructive` |
 |-------|-----------|-----------------|----------|----------------|
-| Tools | `http_get`, all `memory_*` (incl. `update_finding_status`), `emit_event`, `session_info`, `generate_report`, module tools declared `passive` | `http_post`, `http_put`, `http_delete` | by declaration (no shipped tool declares `verify`) | by declaration — a module tool without a declaration defaults to `destructive`; MCP server tools `mcp-<n>_<tool>` (§4.2) |
+| Tools | `http_get`, all `memory_*` (incl. `update_finding_status`), `emit_event`, `session_info`, `generate_report`, module tools declared `passive` | `http_post`, `http_put`, `http_delete` | `http_race` — the shipped example (opt-in for the `race-detector` module); module tools by declaration | by declaration — a module tool without a declaration defaults to `destructive`; MCP server tools `mcp-<n>_<tool>` (§4.2) |
 | `paranoid` | — | ✅ gate | ✅ gate | ✅ gate |
 | `normal` | — | — | ✅ gate | ✅ gate |
 | `yolo` | — | — | — | ✅ gate |

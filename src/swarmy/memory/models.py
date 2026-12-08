@@ -41,11 +41,12 @@ class FindingStatus(StrEnum):
 
 
 class FindingType(StrEnum):
-    """Finding categories (open set - v0.1 ships xss/sqli/auth, §4.2)."""
+    """Finding categories (open set - v0.1 ships xss/sqli/auth/race, §4.2)."""
 
     XSS = "xss"
     SQLI = "sqli"
     AUTH = "auth"
+    RACE = "race"
 
 
 class EvidenceKind(StrEnum):

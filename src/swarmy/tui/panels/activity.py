@@ -41,6 +41,7 @@ from swarmy.events.models import (
     OperatorDecisionPayload,
     OperatorMessagePayload,
     OutboundSecretWarnPayload,
+    RaceBurstExecutedPayload,
     ScopeChangedPayload,
     SubagentNudgedPayload,
     TargetSetPayload,
@@ -79,10 +80,14 @@ _FILTER_NAMES: Final[frozenset[str]] = frozenset(group for group, _label in _FEE
 
 #: The built-in taxonomy by type group: delegation lifecycle (task), the
 #: guardrail denies and outbound-secret warnings (guardrail), the domain
-#: writes that feed the memory snapshots (memory) and the operator's own
-#: journal entries (operator). Module-defined ``Http*`` event types (the
-#: v0.1 taxonomy has none) land in the ``http`` group; anything else is
-#: ``other`` — shown under ``all``, uncolored.
+#: writes that feed the memory snapshots (memory), the operator's own
+#: journal entries (operator) and the network contour — the HTTP traffic
+#: rows plus the platform's burst audit event ``RaceBurstExecuted``
+#: (AD-15: it is the audit record of every synchronized burst and belongs
+#: with the network rows it reconciles — issue 28 of the race review).
+#: Module-defined ``Http*`` event types (the v0.1 taxonomy has none) land in
+#: the ``http`` group; anything else is ``other`` — shown under ``all``,
+#: uncolored.
 _TYPE_GROUPS: Final[Mapping[str, str]] = MappingProxyType(
     {
         "TaskRequested": "task",
@@ -100,6 +105,7 @@ _TYPE_GROUPS: Final[Mapping[str, str]] = MappingProxyType(
         "AttackTreeUpdated": "memory",
         "OperatorMessage": "operator",
         "OperatorDecision": "operator",
+        "RaceBurstExecuted": "http",
     }
 )
 
@@ -141,6 +147,13 @@ def _digest(envelope: EventEnvelope) -> str:
         secrets = ", ".join(payload.secret_names)
         locations = ", ".join(payload.locations)
         return f"{payload.tool_name} carried operator secrets [{secrets}] in {locations}"
+    if isinstance(payload, RaceBurstExecutedPayload):
+        statuses = payload.statuses
+        answered = sum(1 for status in statuses if status is not None)
+        return (
+            f"burst n={payload.n} · {payload.host} · {answered}/{len(statuses)} answered · "
+            f"jitter {payload.release_jitter_ms} ms"
+        )
     if isinstance(payload, OperatorMessagePayload):
         return payload.text_digest
     if isinstance(payload, OperatorDecisionPayload):

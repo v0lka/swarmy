@@ -28,8 +28,10 @@ responsibility for authorized testing lies with the operator.
 
 v0.1 implementation, complete against `docs/development/roadmap.md` (all 257
 acceptance boxes of milestones M1–M5 and the §15 release checklist are checked:
-228 task ACs, 22 milestone-DoD items, 7 release items; the post-v0.1 milestone
-M6 is recorded with its verification state).
+228 task ACs, 22 milestone-DoD items, 7 release items; the post-v0.1 milestones
+M6 — console redesign — and M7 — race detection: the `http_race` synchronized
+burst, the `platform_tools` opt-in contract and the built-in `race-detector`
+module — are recorded with their verification state).
 The design documents are canonical:
 
 | Document                                                               | Role                                            |
@@ -75,9 +77,9 @@ The developer workflow lives in the `Makefile` (`make help`).
 ## Quickstart: the demo session
 
 One session = one portable folder (config snapshot, `memory.sqlite`,
-`evidence/`, `report.md`). The built-in reference swarm — the `crawler` and
-`xss-detector` modules — reproduces the demo: goal → endpoints →
-XSS candidate → operator-approved verification → attack tree.
+`evidence/`, `report.md`). The built-in reference swarm — the `crawler`,
+`xss-detector` and `race-detector` modules — reproduces the demo: goal →
+endpoints → XSS candidate → operator-approved verification → attack tree.
 
 1. **Write a session config** (`demo.yaml`) pointing at your *authorized*
    target (the example uses a loopback placeholder — replace it with a
@@ -184,14 +186,21 @@ events:
 ```
 
 Everything below the frontmatter is the subagent's system prompt — write the
-method, the boundaries and which platform tools to use.
+method, the boundaries and which platform tools to use. Optional keys refine
+the contract: `interrupt_on` adds HITL gates on specific tools, and
+`platform_tools` opts into platform tools beyond the default set — v1: only
+`http_race`, the synchronized `verify`-class burst (the built-in
+`race-detector` module is the worked example, together with its add-only
+`interrupt_on` gate).
 
 **Tools** are plain Python functions in `tools/*.py`. The loader enforces the
 contract at load time: full type annotations (no `Any`), a
 non-empty docstring per tool (it is the LLM-facing description), no
 `socket`/`urllib`/`http.client`/`httpx`/`aiohttp`/`requests`/`subprocess`
 imports (nor `os.system`/`os.popen`/raw asyncio streams) — network runs only
-through the platform's `http_get`/`http_post`/`http_put`/`http_delete`. The
+through the platform HTTP contour: the `http_get`/`http_post`/`http_put`/
+`http_delete` wrappers by default, plus the opt-in `http_race` synchronized
+burst for a module that declares it in `platform_tools`. The
 risk class is a declarative attribute — declare pure local computations
 `passive` and they stay ungated (an undeclared module tool defaults to
 `destructive`, i.e. gated under every profile):
@@ -240,10 +249,14 @@ types). Modules never touch the bus, journal or SQLite directly.
 
 **Reference implementations**: read the built-ins for the full idiom —
 `agents/crawler/` (parsers, depth guardrail, passive recon
-prompt) and `agents/xss-detector/` (marker/reflection tools,
+prompt), `agents/xss-detector/` (marker/reflection tools,
 TRUE-payload block rules, the `http_post` manifest gate, finding + attack-tree
-protocol). Their `AGENT.md`, `guardrails.yaml` and `tools/` are the canonical
-examples this tutorial summarized; the loader contract is pinned by
+protocol) and `agents/race-detector/` (the `diff_group_responses` analyzer,
+the `platform_tools: [http_race]` opt-in with its add-only `verify` gate —
+the only built-in intentionally shipping no `guardrails.yaml`). Their
+`AGENT.md` and `tools/` are the canonical
+examples this tutorial summarized (`crawler`/`xss-detector` add
+`guardrails.yaml`); the loader contract is pinned by
 `tests/unit/agents/`.
 
 ## License

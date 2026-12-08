@@ -24,7 +24,12 @@ from typing import TYPE_CHECKING, TypeAlias
 
 from pydantic import ValidationError
 
-from swarmy.events.models import EventRegistry, EventSource, JsonValue
+from swarmy.events.models import (
+    PLATFORM_ONLY_EVENT_TYPES,
+    EventRegistry,
+    EventSource,
+    JsonValue,
+)
 
 if TYPE_CHECKING:
     from swarmy.events.bus import EventBus
@@ -61,7 +66,12 @@ def make_emit_tool(
     other type fails with a ``ValueError`` addressed to the agent *before*
     the registry is consulted — the session wiring passes ``manifest.events``
     of the module. ``None`` (the default) keeps the platform-wide behaviour:
-    any type registered in ``EventRegistry`` is emittable.
+    any type registered in ``EventRegistry`` is emittable — except the
+    platform-only audit types (:data:`PLATFORM_ONLY_EVENT_TYPES`), which
+    are rejected for every non-``PLATFORM`` source regardless of the
+    allowlist (issue 27 of the race review: an orchestrator's or module's
+    ``emit_event`` must not be able to forge a ``RaceBurstExecuted`` audit
+    row, a ``GuardrailBlocked`` deny trail or an ``OperatorDecision``).
     """
     provider = correlation_provider if correlation_provider is not None else _empty_correlation
     allowed: frozenset[str] | None = (
@@ -86,6 +96,18 @@ def make_emit_tool(
         Returns:
             A short confirmation with the journal id of the new event.
         """
+        if type in PLATFORM_ONLY_EVENT_TYPES and source is not EventSource.PLATFORM:
+            # Checked before the allowlist on purpose (issues 27/32): the
+            # platform-only rejection is the *primary* rule — a manifest
+            # grant (which the loader already refuses) can never turn a
+            # platform-owned audit row into a module-forgeable one, and the
+            # agent sees the true reason, not a manifest-declaration note.
+            msg = (
+                f"emit_event rejected: event type {type!r} is platform-only (the "
+                "platform appends it itself; an agent can neither forge nor "
+                "suppress it — arch §5.2/§5.5)"
+            )
+            raise ValueError(msg)
         if allowed is not None and type not in allowed:
             declared = ", ".join(sorted(allowed)) or "<none>"
             msg = (

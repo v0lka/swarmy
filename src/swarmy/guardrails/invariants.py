@@ -47,6 +47,14 @@ PLATFORM_HTTP_TOOLS: frozenset[str] = frozenset(
     {"http_get", "http_post", "http_put", "http_delete"}
 )
 
+#: Platform network tools beyond the four named HTTP wrappers: the
+#: synchronized burst ``http_race`` (arch §6.2, AD-15) speaks URLs through
+#: its group elements and must pass the same perimeter (scope, limits,
+#: platform-http) as the ordinary tools. Kept separate from
+#: :data:`PLATFORM_HTTP_TOOLS` so the four *named wrappers* stay the
+#: canonical surface they describe.
+PLATFORM_NETWORK_TOOLS: frozenset[str] = PLATFORM_HTTP_TOOLS | {"http_race"}
+
 #: Platform tools that legitimately carry host-shaped arguments without
 #: performing network I/O: the memory wrappers record host facts in the
 #: session store (they cannot open a connection — arch §2.5 forbids direct
@@ -94,7 +102,7 @@ def platform_http_check(tool_name: str, tool_args: Mapping[str, object]) -> str 
     Returns:
         Denial reason, or ``None`` when the call may proceed to layer 2.
     """
-    if tool_name in PLATFORM_HTTP_TOOLS or tool_name in PLATFORM_MEMORY_TOOLS:
+    if tool_name in PLATFORM_NETWORK_TOOLS or tool_name in PLATFORM_MEMORY_TOOLS:
         return None
     if any(key in tool_args for key in NETWORK_ARG_HINTS):
         return (
@@ -211,7 +219,7 @@ def limits_invariant_check(limiter: ResourceLimiter) -> InvariantCheck:
 
     def check(tool_name: str, tool_args: Mapping[str, object]) -> str | None:
         """Deny network-shaped calls once the budget is exhausted."""
-        if not (tool_name in PLATFORM_HTTP_TOOLS or any(k in tool_args for k in NETWORK_ARG_HINTS)):
+        if not (tool_name in PLATFORM_NETWORK_TOOLS or any(k in tool_args for k in NETWORK_ARG_HINTS)):
             return None
         return limiter.budget_block_reason()
 
@@ -431,6 +439,7 @@ __all__ = [
     "INVARIANT_PREFIX",
     "NETWORK_ARG_HINTS",
     "PLATFORM_HTTP_TOOLS",
+    "PLATFORM_NETWORK_TOOLS",
     "URL_ARG_KEYS",
     "Invariant",
     "InvariantCheck",

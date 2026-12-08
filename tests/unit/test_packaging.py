@@ -25,7 +25,15 @@ pytestmark = pytest.mark.unit
 
 ROOT: Path = Path(__file__).resolve().parents[2]
 PYPROJECT: Path = ROOT / "pyproject.toml"
-REFERENCE_MODULES: tuple[str, ...] = ("crawler", "xss-detector")
+#: Expected artifacts of every built-in reference module. Every module carries
+#: ``AGENT.md`` and ``tools/``; module rules (``guardrails.yaml``) are optional
+#: per the contract — ``race-detector`` intentionally ships none (finding 53:
+#: the pin must represent a module without rules).
+REFERENCE_MODULES: dict[str, tuple[str, ...]] = {
+    "crawler": ("AGENT.md", "guardrails.yaml", "tools"),
+    "xss-detector": ("AGENT.md", "guardrails.yaml", "tools"),
+    "race-detector": ("AGENT.md", "tools"),
+}
 
 
 def _pyproject() -> dict[str, Any]:
@@ -65,12 +73,21 @@ class TestRuntimeResolution:
     """AC: the resolvers locate the data directories in either packaging layout."""
 
     def test_repository_agents_directory_holds_reference_modules(self) -> None:
-        """The source of truth contains both contract reference modules."""
+        """The source of truth contains all three contract reference modules."""
         agents = ROOT / "agents"
-        for module in REFERENCE_MODULES:
-            assert (agents / module / "AGENT.md").is_file(), f"missing {module}/AGENT.md"
-            assert (agents / module / "guardrails.yaml").is_file()
-            assert (agents / module / "tools").is_dir()
+        for module, artifacts in REFERENCE_MODULES.items():
+            for artifact in artifacts:
+                path = agents / module / artifact
+                if artifact == "tools":
+                    assert path.is_dir(), f"missing {module}/tools/"
+                else:
+                    assert path.is_file(), f"missing {module}/{artifact}"
+
+    def test_reference_modules_pin_matches_the_agents_directory(self) -> None:
+        """The pin cannot drift: every directory under ``agents/`` is pinned here."""
+        agents = ROOT / "agents"
+        shipped = {entry.name for entry in agents.iterdir() if entry.is_dir()}
+        assert shipped == set(REFERENCE_MODULES), "update REFERENCE_MODULES in this test"
 
     def test_builtin_agents_root_finds_the_reference_modules(self) -> None:
         """The resolver locates the directory in editable and wheel layouts."""

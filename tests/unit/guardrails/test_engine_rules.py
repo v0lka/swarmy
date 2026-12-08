@@ -17,6 +17,7 @@ from swarmy.guardrails.engine_rules import (
     default_engine_rules,
     no_true_based_sqli_rule,
 )
+from swarmy.guardrails.invariants import PLATFORM_NETWORK_TOOLS
 from swarmy.guardrails.models import Verdict
 from swarmy.guardrails.pipeline import GuardrailPipeline
 
@@ -154,3 +155,62 @@ def test_rule_builders_match_the_default_set() -> None:
     rules = default_engine_rules()
     assert no_true_based_sqli_rule() == rules[0]
     assert block_destructive_payloads_rule() == rules[1]
+
+
+def test_every_network_tool_is_covered_by_every_engine_rule() -> None:
+    """Issue 15 drift guard: layer-2 coverage equals the platform network set.
+
+    The engine's deterministic payload rules and the layer-1 invariant set
+    (scope/limits) must move together: a network tool outside every rule's
+    ``applies_to`` silently loses the layer-2 deny surface the design
+    documents (``http_race`` was exactly that gap). The rules derive their
+    tool set from one shared constant, and this test pins the invariant —
+    the next network tool cannot ship unguarded.
+    """
+    for rule in default_engine_rules():
+        for tool_name in PLATFORM_NETWORK_TOOLS:
+            assert tool_name in rule.applies_to, (
+                f"engine rule {rule.id!r} does not cover the network tool "
+                f"{tool_name!r} of PLATFORM_NETWORK_TOOLS (issue 15 drift)"
+            )
+
+
+@pytest.mark.parametrize(
+    ("tool_args", "rule_id"),
+    [
+        # The per-element preflight args are flat and http-shaped (the burst
+        # sender builds exactly this dict per element), so the two payload
+        # rules evaluate unchanged on the tool name http_race.
+        ({"url": "http://t.example.com/items", "params": {"id": "1 OR 1=1"}}, "no-true-based-sqli"),
+        ({"url": "http://t.example.com/", "body": "DROP TABLE users"}, "block-destructive-payloads"),
+        # The middleware contour sees the whole group tree; any_param_matches
+        # walks all string leaves, so element bodies are read at depth too.
+        (
+            {
+                "requests": [
+                    {"method": "POST", "url": "http://t.example.com/", "body": "rm -rf /tmp/x"}
+                ]
+            },
+            "block-destructive-payloads",
+        ),
+    ],
+    ids=["flat-sqli", "flat-destructive", "nested-group-destructive"],
+)
+def test_engine_rules_deny_http_race_bursts(
+    tool_args: dict[str, object], rule_id: str
+) -> None:
+    """Issue 15: the burst preflight is not outside the layer-2 deny surface.
+
+    A body the engine deterministically denies on ``http_post`` must deny
+    the ``http_race`` preflight as well — otherwise the defense-in-depth
+    layer the design relies on (disdoc §5: "the engine rules cover the
+    module's calls") is silently absent on the tool that writes
+    attacker-influenced bytes to the target, and ``yolo`` sessions lose
+    their only payload-level control for it.
+    """
+    result = _pipeline().evaluate("http_race", tool_args)
+    assert result.verdict is Verdict.BLOCK
+    assert result.feedback is not None
+    assert result.feedback.rule_id == rule_id
+    assert result.feedback.layer == "engine"
+

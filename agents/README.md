@@ -1,7 +1,7 @@
 # Built-in modules
 
 This directory is the **source of truth for the built-in subagent modules**
-(`crawler`, `xss-detector`) — the reference implementations of the module
+(`crawler`, `xss-detector`, `race-detector`) — the reference implementations of the module
 contract (arch §8.7).
 
 ## Packaging

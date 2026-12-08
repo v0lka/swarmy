@@ -58,6 +58,7 @@ from swarmy.events.models import (
     EndpointUpdatedPayload,
     EventEnvelope,
     EventSource,
+    RaceBurstExecutedPayload,
     ScopeChangedPayload,
     SubagentNudgedPayload,
     TargetSetPayload,
@@ -80,11 +81,13 @@ from swarmy.modules.loader import ModuleLoader
 from swarmy.modules.manifest import Utf8Error, read_utf8
 from swarmy.tools.http.client import (
     GetaddrinfoHostResolver,
+    HostPin,
     HttpClientEvents,
     OutboundSecretWarn,
     SwarmyHttpClient,
 )
 from swarmy.tools.http.evidence import EvidenceRecorder
+from swarmy.tools.http.race import RaceBurstEvents, RaceBurstSender, make_race_tool
 from swarmy.tools.http.tools import make_http_tools
 from swarmy.tools.limits import ResourceLimiter
 from swarmy.tools.platform import (
@@ -710,29 +713,61 @@ class Session:
         # denies) before any agent can run — fail-fast replay, §16.9. A fresh
         # session replays an empty ledger (no-op).
         await self._replay_judge_gates()
-        # 5. HTTP perimeter (client shared by every delegation — D19).
+        # 5. HTTP perimeter (client shared by every delegation — D19). The
+        # DNS-rebinding pin table and resolver are session state shared by
+        # the ordinary client and the race-burst sender (AD-15): a host is
+        # pinned once per session across both network paths.
+        host_pin = HostPin()
+        host_resolver = GetaddrinfoHostResolver()
+        pipeline = GuardrailPipeline(
+            invariants=InvariantLayer(
+                session_invariants(self._require(self.scope), self._require(self.limiter))
+            ),
+            engine_rules_enabled=self.config.guardrails.engine_rules,
+            projector=self._require(self.projector),
+            blocked_sink=self._guardrail_blocked_sink(emit),
+        )
+        evidence_recorder = EvidenceRecorder(
+            evidence_dir=self.session_dir / "evidence",
+            store=self._require(self.memory),
+            max_body_bytes=self.config.limits.max_body_bytes,
+        )
+        secrets_source = self.secrets if self.secrets is not None else SecretsConfig()
         self.http_client = SwarmyHttpClient(
             scope=self._require(self.scope),
             limiter=self._require(self.limiter),
-            pipeline=GuardrailPipeline(
-                invariants=InvariantLayer(
-                    session_invariants(self._require(self.scope), self._require(self.limiter))
-                ),
-                engine_rules_enabled=self.config.guardrails.engine_rules,
-                projector=self._require(self.projector),
-                blocked_sink=self._guardrail_blocked_sink(emit),
-            ),
+            pipeline=pipeline,
             projector=self._require(self.projector),
-            secrets=self.secrets if self.secrets is not None else SecretsConfig(),
-            evidence=EvidenceRecorder(
-                evidence_dir=self.session_dir / "evidence",
-                store=self._require(self.memory),
-                max_body_bytes=self.config.limits.max_body_bytes,
-            ),
+            secrets=secrets_source,
+            evidence=evidence_recorder,
             events=self._http_events(emit),
             correlation_provider=current_correlation_id,
-            host_resolver=GetaddrinfoHostResolver(),
+            host_resolver=host_resolver,
+            host_pin=host_pin,
         )
+        # 5b. Race-burst contour (arch §6.2, AD-15): the synchronized sender
+        # is built beside the client from the same perimeter instances and
+        # its tool is registered always — the registry and the engine's
+        # interrupt matrix stay total over the platform surface. Issuance to
+        # a subagent is opt-in through the manifest `platform_tools` key;
+        # the orchestrator never receives it.
+        self.race_sender = RaceBurstSender(
+            scope=self._require(self.scope),
+            limiter=self._require(self.limiter),
+            pipeline=pipeline,
+            projector=self._require(self.projector),
+            secrets=secrets_source,
+            evidence=evidence_recorder,
+            events=self._race_events(emit),
+            host_resolver=host_resolver,
+            host_pin=host_pin,
+            correlation_provider=current_correlation_id,
+        )
+        for name, fn in sorted(make_race_tool(self.race_sender).items()):
+            if name not in self._require(self.tool_registry):
+                self._require(self.tool_registry).register(
+                    ToolSpec(name=name, fn=fn, owner=PLATFORM_OWNER, source=BUILTIN_SOURCE)
+                )
         # 6. Module loading (fail-fast over all modules, arch §8.3).
         loader = ModuleLoader(
             user_dirs=[Path(item) for item in self.config.agents_dirs],
@@ -1212,7 +1247,10 @@ class Session:
         return _JudgeBandAdapter(gate_for, precall, postcall)
 
     def _module_platform_toolset(
-        self, module_name: str, declared_events: frozenset[str]
+        self,
+        module_name: str,
+        declared_events: frozenset[str],
+        declared_platform_tools: frozenset[str] = frozenset(),
     ) -> dict[str, Callable[..., object]]:
         """The per-module platform toolset (arch §6.1, §8.5 wiring).
 
@@ -1262,6 +1300,18 @@ class Session:
                 store=self._require(self.memory),
             ),
         }
+        if "http_race" in declared_platform_tools:
+            # AD-15 opt-in: the synchronized burst joins only the declaring
+            # module's toolset, with by-name secret substitution exactly like
+            # the four HTTP tools (per-element `<masked:name>` references).
+            toolset.update(
+                {
+                    name: bind_secret_substitution(
+                        cast("Callable[..., Awaitable[object]]", fn), secrets_map
+                    )
+                    for name, fn in make_race_tool(self._require(self.race_sender)).items()
+                }
+            )
         if declared_events:
             toolset["emit_event"] = make_emit_tool(
                 journal=self._require(self.journal),
@@ -1394,6 +1444,53 @@ class Session:
                 )
 
         return _SessionHttpEvents()
+
+    def _race_events(self, emit: EmitEventTool) -> RaceBurstEvents:
+        """The ``RaceBurstEvents`` wiring over the session journal (AD-15).
+
+        Denies reuse the client contour (projected once by
+        ``_SessionHttpEvents.guardrail_blocked``); the burst audit event and
+        the burst-originated outbound-secret warn are appended journal-first
+        with ``source=platform`` and ``source_detail="http-race"`` (E4 —
+        mirroring the ``"http-client"`` convention of the client adapter, so
+        an audit consumer can group burst rows by their emitting subsystem).
+        The module's ``emit_event`` allowlist never carries the type, and
+        ``make_emit_tool`` rejects it for every non-platform source, so a
+        module can neither forge nor suppress it.
+        """
+        session = self
+        race_emit = make_emit_tool(
+            journal=self._require(self.journal),
+            bus=self._require(self.bus),
+            source=EventSource.PLATFORM,
+            source_detail="http-race",
+            correlation_provider=current_correlation_id,
+        )
+        http_events = self._http_events(emit)
+
+        class _SessionRaceBurstEvents:
+            """Journal-first publisher of the burst contour."""
+
+            async def guardrail_blocked(self, payload: GuardrailBlockedPayload) -> None:
+                await http_events.guardrail_blocked(payload)
+
+            async def outbound_secret_warn(self, payload: OutboundSecretWarn) -> None:
+                # The burst's own warn is stamped ``http-race`` (not the
+                # client's ``http-client``): the payload already carries
+                # ``tool_name="http_race"``, and the journal row should not
+                # contradict it.
+                await session._require(session.journal).append(
+                    type="OutboundSecretWarn",
+                    source=EventSource.PLATFORM,
+                    source_detail="http-race",
+                    correlation_id=current_correlation_id(),
+                    payload=payload,
+                )
+
+            async def race_burst_executed(self, payload: RaceBurstExecutedPayload) -> None:
+                await race_emit("RaceBurstExecuted", payload.model_dump(mode="json"))
+
+        return _SessionRaceBurstEvents()
 
     @classmethod
     def _config_from_snapshot(cls, path: Path) -> SessionConfig:

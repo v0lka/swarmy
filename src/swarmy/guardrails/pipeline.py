@@ -223,12 +223,28 @@ def _string_leaves(value: object) -> Iterator[str]:
 
 
 def _values_under(tool_args: Mapping[str, object], keys: frozenset[str]) -> list[str]:
-    """String leaves of the arguments stored under ``keys``."""
+    """String leaves of the arguments stored under ``keys``, at any depth.
+
+    Depth-aware (issue 35 of the race review): a declarative
+    ``url_matches``/``header_matches`` rule scoped to ``http_race`` must see
+    the per-element fields nested under the group's ``requests`` list — the
+    top-level read alone leaves such rules silently inert on exactly the
+    tool that writes attacker-influenced bytes to the target.
+    """
     found: list[str] = []
-    for key in keys:
-        value = tool_args.get(key)
-        if value is not None:
-            found.extend(_string_leaves(value))
+
+    def _walk(node: object) -> None:
+        if isinstance(node, Mapping):
+            for key, item in node.items():
+                if key in keys:
+                    found.extend(_string_leaves(item))
+                else:
+                    _walk(item)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                _walk(item)
+
+    _walk(tool_args)
     return found
 
 
@@ -245,20 +261,63 @@ def _serialized_size(value: object) -> int:
         return len(repr(value).encode("utf-8"))
 
 
-def _body_size(tool_args: Mapping[str, object]) -> int:
-    """Serialized byte size of the largest body-shaped argument (arch §6.6)."""
-    sizes = [0]
-    for key in _BODY_ARG_KEYS:
-        value = tool_args.get(key)
-        if value is None:
-            continue
-        if isinstance(value, str):
-            sizes.append(len(value.encode("utf-8")))
-        elif isinstance(value, (bytes, bytearray)):
-            sizes.append(len(value))
+def _scan_units(tool_args: Mapping[str, object]) -> list[object]:
+    """The F-10 scan units of an argument tree (issue 57 of the race review).
+
+    A top-level list value's elements are independent units — an
+    ``http_race`` group element, a ``diff_group_responses`` baseline
+    envelope: the design bounds bodies *per element* (``max_body_bytes``),
+    so the scan cap measures the largest unit, not the group aggregate
+    (which silently divided the per-element budget by n and refused the
+    module's own documented playbooks up front).
+    """
+    units: list[object] = []
+    for value in tool_args.values():
+        if isinstance(value, (list, tuple)):
+            units.extend(value)
         else:
-            sizes.append(_serialized_size(value))
+            units.append(value)
+    return units
+
+
+def _scan_size(tool_args: Mapping[str, object]) -> int:
+    """Serialized size of the largest scan unit of the arguments (F-10)."""
+    return max((_serialized_size(unit) for unit in _scan_units(tool_args)), default=0)
+
+
+def _body_size(tool_args: Mapping[str, object]) -> int:
+    """Serialized byte size of the largest body-shaped argument (arch §6.6).
+
+    Depth-aware like :func:`_values_under` (issue 35): for a synchronized
+    burst the largest *element* body is the measured unit, matching the
+    per-element ``max_body_bytes`` bound the design states.
+    """
+    sizes = [0]
+
+    def _walk(node: object) -> None:
+        if isinstance(node, Mapping):
+            for key, item in node.items():
+                if key in _BODY_ARG_KEYS:
+                    sizes.append(_leaf_size(item))
+                else:
+                    _walk(item)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                _walk(item)
+
+    _walk(tool_args)
     return max(sizes)
+
+
+def _leaf_size(value: object) -> int:
+    """Byte size of one body-shaped value (string/bytes/scalar)."""
+    if value is None:
+        return 0
+    if isinstance(value, str):
+        return len(value.encode("utf-8"))
+    if isinstance(value, (bytes, bytearray)):
+        return len(value)
+    return _serialized_size(value)
 
 
 def _regex_hits(pattern: re.Pattern[str], values: Iterable[str]) -> bool:
@@ -426,11 +485,12 @@ class GuardrailPipeline:
         Returns:
             ``Verdict.ALLOW`` or ``Verdict.BLOCK`` with the denying layer's
             feedback (judge verdicts arrive with P3.4, RD-2). Arguments
-            above :data:`MAX_ARGS_SCAN_BYTES` are denied by the scan-size
-            cap (``invariant:args-scan-size-cap``) before any rule regex
-            runs over them (F-10).
+            whose largest scan unit exceeds :data:`MAX_ARGS_SCAN_BYTES` are
+            denied by the scan-size cap (``invariant:args-scan-size-cap``)
+            before any rule regex runs over them (F-10); list-shaped
+            arguments are measured per element (issue 57).
         """
-        size = _serialized_size(tool_args)
+        size = _scan_size(tool_args)
         if size > MAX_ARGS_SCAN_BYTES:  # F-10: cap the regex scan surface
             return EvaluationResult(
                 verdict=Verdict.BLOCK,
@@ -438,9 +498,10 @@ class GuardrailPipeline:
                     rule_id="invariant:args-scan-size-cap",
                     layer="invariant",
                     reason=(
-                        f"tool arguments exceed the guardrail scan budget "
-                        f"({size} > {MAX_ARGS_SCAN_BYTES} bytes); the call is "
-                        "denied without rule evaluation"
+                        f"the largest element of the tool arguments exceeds the "
+                        f"guardrail scan budget ({size} > {MAX_ARGS_SCAN_BYTES} bytes); "
+                        "the call is denied without rule evaluation — shrink the "
+                        "request bodies or split the call"
                     ),
                 ),
             )

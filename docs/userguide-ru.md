@@ -330,7 +330,7 @@ tokens:
 
 ### 4.4. `--agents-dir` и где живут модули
 
-- **Встроенные** модули (`crawler`, `xss-detector`) грузятся всегда из
+- **Встроенные** модули (`crawler`, `xss-detector`, `race-detector`) грузятся всегда из
   поставляемого каталога `agents/` (в wheel — `swarmy/agents`).
 - **Пользовательские** каталоги подключаются либо флагом `--agents-dir PATH`
   (повторяемый; **перекрывает** `agents_dirs` конфига), либо секцией
@@ -726,7 +726,7 @@ severity плюс количество верифицированных, дел�
 |-------|-------|-----------|
 | `passive` | чтение цели/платформы | дефолт для **платформенных** инструментов (`http_get`, `memory_*` включая `update_finding_status`, `emit_event`, `session_info`, `generate_report`); инструмент модуля пассивен только когда его автор так декларировал — недекларированный инструмент модуля по умолчанию `destructive` (§11.5) |
 | `network-write` | изменяющие запросы к цели | `http_post`, `http_put`, `http_delete` (класс декларируется платформой по имени инструмента; у каждого инструмента фиксированный метод) |
-| `verify` | эксплуатационные проверки | явная декларация атрибутом/конфигом модуля (ни один поставляемый инструмент его не декларирует) |
+| `verify` | эксплуатационные проверки | явная декларация атрибутом/конфигом модуля; `http_race`, синхронизированный burst, — поставляемый пример (opt-in для модуля `race-detector`) |
 | `destructive` | потенциально ломающие операции | явная декларация — и фолбэк для недекларированного инструмента модуля; инструменты настроенных MCP-серверов (`mcp-<n>_<tool>`, §4.2) — платформенные инструменты этого класса при любом профиле |
 
 ### 7.2. Профили строгости
@@ -742,11 +742,22 @@ severity плюс количество верифицированных, дел�
 Каждый инструмент под гейтом получает набор решений `approve / edit / reject`
 (L0-решение `respond` не используется — фидбек агенту формируют reject/edit).
 
+**`http_race` — синхронизированный залп.** Залп `race-detector` ждёт одобрения
+при **любом** профиле, включая `yolo` (модуль сам добавляет гейт; одной матрицы
+профиля здесь мало — `verify` в `yolo` не гейтируется). Карточка показывает
+группу: размер (2–30), хост и, если модуль выравнивает окна двух эндпоинтов,
+задержки по запросам. Одобрение авторизует именно эту группу; движок
+ограничивает сессию 10 группами, каждая списывается из бюджета запросов, а
+группа больше конкурентности сессии или остатка бюджета отклоняется сразу.
+Мультисессионная группа передаёт разные ссылки `<masked:имя-секрета>` на разные
+запросы — карточка и журнал показывают ссылки, а не значения; в evidence лежит
+разрешённый трафик.
+
 ### 7.3. Режимы автономности
 
 | Режим | Поведение |
 |-------|-----------|
-| `interactive` (дефолт) | поверх профильных гейтов для **собственных** инструментов оркестратора добавляются: (а) пол `verify`+`destructive` — гейтируется **независимо от профиля**; (б) «значимые развилки» — в v0.1 это `update_finding_status` (перевод находки в `verified`/`rejected`). То есть даже в `yolo`-профиле оркестратор подтверждает верификационные вызовы. Известное ограничение v0.1: графы субагентов гейтятся только матрицей профиля, поэтому `update_finding_status` субагента (или любой вызов класса `verify`) режимом не гейтится |
+| `interactive` (дефолт) | поверх профильных гейтов для **собственных** инструментов оркестратора добавляются: (а) пол `verify`+`destructive` — гейтируется **независимо от профиля**; (б) «значимые развилки» — в v0.1 это `update_finding_status` (перевод находки в `verified`/`rejected`). То есть даже в `yolo`-профиле оркестратор подтверждает верификационные вызовы. Известное ограничение v0.1: графы субагентов гейтятся только матрицей профиля, поэтому `update_finding_status` субагента (или любой вызов класса `verify`) режимом не гейтится — модуль с таким инструментом добавляет собственный гейт `interrupt_on` (модуль `race-detector` делает это для `http_race`) |
 | `mission` | только профильные гейты: `yolo mission` — гейты лишь на `destructive`; оркестратор роёт сам, оператор наблюдает и может вмешаться |
 
 Режим можно переключать на лету через стык `Session.set_mode` (в v0.1 команды
@@ -999,6 +1010,7 @@ URL), `evidence_id` (для привязки находки), `request_id` (ко
 | `OperatorMessage` | platform (TUI) | `text_digest` |
 | `OperatorDecision` | platform (TUI) | `request_id`, `decision: approve/edit/reject`, `edited_args_digest?` |
 | `SubagentNudged` | platform (TUI) | `correlation_id`, `subagent`, `nudge_digest`, `origin: operator`, `status` — строка аудита nudge работающей делегации (§6.2), журналируется до постановки текста в очередь её следующего вызова модели |
+| `RaceBurstExecuted` | platform (`http_race`) | `n`, `technique: "last-byte"`, `host`, `release_jitter_ms`, `delays_ms[]`, `statuses[]`, `evidence_ids[]` — выполнен один синхронизированный burst (§7.2); эмитится платформой, через `emit_event` не подделывается |
 
 События создаются **только** платформой или инструментом `emit_event` — прямой
 доступ к шине/журналу у модулей отсутствует, подделать `source` невозможно.
@@ -1016,7 +1028,7 @@ URL), `evidence_id` (для привязки находки), `request_id` (ко
   `research_status: undiscovered/probed/analyzed`, `out_of_scope`, `notes`,
   параметры `name/location(query|body|header)/type/examples`;
   дедуп по `(host, method, path)`;
-- `Finding`: `type` (`xss`/`sqli`/`auth` в v0.1), `status`
+- `Finding`: `type` (`xss`/`sqli`/`auth`/`race` в v0.1), `status`
   (`candidate/verified/rejected`), **обязательный** `severity`
   (`critical/high/medium/low/info`), опциональный `cvss_vector`,
   `endpoint_ref`, `evidence_refs`, `title`, `description`, `reproduction[]`,
@@ -1099,8 +1111,8 @@ use.**` — черновик требует ревью пентестера пе
 Это ядро расширяемости (добавление модуля не требует правок движка). Модуль —
 папка с декларативными файлами и опциональными Python-инструментами; ниже —
 **полный** контракт, сверенный с реализацией
-(`src/swarmy/modules/`). Эталоны — встроенные `crawler` и `xss-detector`
-(§12): они написаны по этому же контракту (dogfooding).
+(`src/swarmy/modules/`). Эталоны — встроенные `crawler`, `xss-detector` и
+`race-detector` (§12): они написаны по этому же контракту (dogfooding).
 
 ### 11.1. Структура папки
 
@@ -1147,12 +1159,23 @@ result: my-detector/tools/result.py:MyResult   # опционально; см. �
 | `model` | `"provider:model"` | нет | `SubAgent["model"]` |
 | `mode` | `isolated` \| `fork` | нет | контекст делегации; `fork` наследует контекст/скиллы родителя |
 | `interrupt_on` | `dict[tool, bool]` | нет | мержится поверх профильных гейтов, **add-only**: `true` гейтит инструмент независимо от профиля (даже `yolo`); `false` — no-op для инструмента, который профиль уже оставляет без гейтов, и **ошибка загрузки** для инструмента, гейтящегося профилем (примат оператора). Ключ должен именовать инструмент из набора инструментов этого субагента (платформенный или собственный), иначе ошибка загрузки. Решения всегда approve/edit/reject |
-| `events` | `list[str]` | нет | сверяется с реестром событий при загрузке: незарегистрированный тип = ошибка |
+| `events` | `list[str]` | нет | сверяется с реестром событий при загрузке: незарегистрированный тип = ошибка; платформенные типы (`RaceBurstExecuted`, `Task*`, …) здесь и в `emit_event` отклоняются |
+| `platform_tools` | `list[str]` | нет | opt-in платформенные инструменты сверх базового набора — в v1: только `http_race` (синхронизированный burst класса `verify`, §7.2); неизвестные, не-opt-in и дублирующиеся записи — ошибки загрузки; модуль, подключающий инструмент класса `verify`/`destructive`, оставляемый профилем без гейта, обязан объявить его `interrupt_on`-гейт |
 | `guardrails` | str (путь) | нет | путь к `guardrails.yaml` (дефолт `./guardrails.yaml`) |
 | `result` | `"<module>/tools/result.py:ClassName"` | нет | класс → `SubAgent["response_format"]` (типизированный результат task) |
 
 `tools` и `skills` в фронтматтере **не объявляются** — лоадер подключает папки
 автоматически.
+
+Опция `platform_tools` целиком (единственная запись v1; см. §7.2 и эталонный
+модуль `race-detector`, §12.3):
+
+```yaml
+platform_tools:
+  - http_race          # единственная запись opt-in в v1: синхронизированный burst класса verify
+interrupt_on:
+  http_race: true      # гейт, добавленный модулем (обязателен, когда профиль оставляет инструмент без гейта)
+```
 
 ### 11.3. Как писать системный промпт
 
@@ -1187,9 +1210,13 @@ result: my-detector/tools/result.py:MyResult   # опционально; см. �
 | Запрещены префиксы платформенных инструментов в именах: `memory_*`, `event_*`, `session_*` | реестр инструментов (коллизии собираются в общий fail-fast список) |
 | Имя инструмента уникально среди инструментов платформы, модуля и других модулей | реестр инструментов |
 
-Сеть — **только** платформенные `http_get/http_post/http_put/http_delete`:
-прямых сокетов нет ни легально, ни через обход — инструменты модуля получают
-данные от платформы (`RequestSpec` на вход, `ResponseRecord` на выход).
+Сеть — **только** через платформенный HTTP-контур: четыре обёртки
+`http_get/http_post/http_put/http_delete` (`RequestSpec` на вход,
+`ResponseRecord` на выход) — базовый набор каждого субагента; модуль,
+объявивший `platform_tools: [http_race]`, дополнительно получает
+синхронизированный burst `http_race` (§7.2 — на вход список элементов
+`RaceRequest`, на выход один `RaceBurstRecord`). Прямых сокетов нет ни
+легально, ни через обход — сетевой доступ выполняет платформа.
 
 Рекомендации (совпадают с практикой встроенных модулей):
 
@@ -1309,7 +1336,8 @@ class MyResult(BaseModel):
 
 ### 11.8. Платформенные инструменты: справочник
 
-Каждый субагент получает набор (wiring `session.py`):
+Каждый субагент получает набор ниже (wiring `session.py`) — с одним исключением:
+`http_race` — **opt-in** (§11.2), выдаётся только модулю, который его объявил:
 
 | Инструмент | Класс риска | Сигнатура / результат |
 |------------|-------------|------------------------|
@@ -1317,10 +1345,11 @@ class MyResult(BaseModel):
 | `http_post` | network-write | `(url, body?, headers?, query?, evidence?, evidence_depth?) → JSON ResponseRecord` |
 | `http_put` | network-write | как `http_post` |
 | `http_delete` | network-write | `(url, headers?, query?, evidence?, evidence_depth?) → JSON ResponseRecord` |
+| `http_race` | verify (opt-in) | `(requests: list[RaceRequest], technique="last-byte", per_request_delay_ms?, evidence=True) → JSON RaceBurstRecord` — синхронизированный last-byte burst (§7.2); **в базовом наборе отсутствует**: выдаётся только модулю с `platform_tools: [http_race]`, оркестратору — никогда |
 | `memory_search` | passive | `(query, entity_types?=["endpoints"\|"findings"\|"facts"\|"notes"], limit=20) → JSON-массив {entity_type, id, title_snippet, score}` |
 | `memory_get` | passive | `(entity_type, id) → JSON сущности` (типы: `target`, `scope_entry`, `endpoint`, `parameter`, `finding`, `evidence`, `attack_node`, `attack_edge`, `note`, `fact`) |
 | `memory_upsert_endpoint` | passive | `(host, method, path, auth_requirements?, research_status?, out_of_scope?, notes?, parameters?) → JSON Endpoint`; дедуп по `(host, method, path)`; `parameters` — `[{name, location: query\|body\|header, type?, examples?}]`; публикует `EndpointsDiscovered`/`EndpointUpdated` |
-| `memory_save_finding` | passive | `(type: xss\|sqli\|auth, severity, title, description, created_by, cvss_vector?, endpoint_ref?, evidence_refs?, reproduction?) → JSON Finding` (status=candidate); публикует `FindingCandidate`; несуществующие `evidence_refs` = ошибка |
+| `memory_save_finding` | passive | `(type: xss\|sqli\|auth\|race, severity, title, description, created_by, cvss_vector?, endpoint_ref?, evidence_refs?, reproduction?) → JSON Finding` (status=candidate); публикует `FindingCandidate`; несуществующие `evidence_refs` = ошибка |
 | `update_finding_status` | passive | `(finding_id, status: verified\|rejected, severity?, reason?) → JSON Finding`; единственный путь смены статуса; публикует `FindingVerified`/`FindingRejected`. В субагентах профилем не гейтится; на графе оркестратора в режиме `interactive` гейтится как значимая развилка (§7.3) |
 | `memory_link_attack_node` | passive | `(kind: precondition\|finding\|goal, title, description?, finding_ref?, edges?) → JSON AttackNode`; `edges` — `[{src, dst, kind: requires\|enables\|leads_to}]`, `src: null` или `dst: null` = создаваемый узел; публикует `AttackTreeUpdated` (узел + по событию на ребро) |
 | `memory_add_fact` | passive | `(subject, predicate, obj, tags?, source?) → JSON Fact` (тройка `subject predicate object`) |
@@ -1601,7 +1630,8 @@ error: session could not be opened: module loading failed, 2 problem(s):
 - [ ] никаких импортов `socket`/`urllib`/`http.client`/`httpx`/`aiohttp`/`requests`/`subprocess`, никаких `os.system`/`os.popen`/сырых asyncio-стримов;
 - [ ] классы риска проставлены (`swarmy_risk_class` или `tool_classes`);
 - [ ] кастомные события: класс в `tools/event_models.py` + имя в `events`;
-- [ ] `emit_event` используется только с объявленными типами;
+- [ ] `emit_event` используется только с объявленными типами (платформенные типы объявить нельзя);
+- [ ] если модулю нужен синхронизированный burst: `platform_tools: [http_race]` + `interrupt_on`-гейт для него;
 - [ ] `guardrails.yaml`: id уникальны, condition непуст, regex компилируются,
       `applies_to` — реальные имена инструментов;
 - [ ] промпт описывает метод, границы, отношение к блокам и формат финала;
@@ -1612,8 +1642,8 @@ error: session could not be opened: module loading failed, 2 problem(s):
 
 ## 12. Встроенные модули
 
-Оба модуля — эталоны контракта §11 (dogfooding). Читайте их исходники
-как референс: `agents/crawler/`, `agents/xss-detector/`.
+Все три модуля — эталоны контракта §11 (dogfooding). Читайте их исходники
+как референс: `agents/crawler/`, `agents/xss-detector/`, `agents/race-detector/`.
 
 ### 12.1. `crawler` — пассивная рекогносцировка
 
@@ -1659,6 +1689,34 @@ error: session could not be opened: module loading failed, 2 problem(s):
   probe → analyze → classify → verify → record), затем `update_finding_status`
   (`verified`/`rejected` с reason).
 - **Протокол дерева**: три узла `precondition → enables → finding → leads_to → goal`.
+
+### 12.3. `race-detector` — детектор race conditions (blackbox)
+
+- **Назначение**: находит и доказывает race conditions — limit overrun (TOCTOU),
+  обход rate limit/lockout, коллизии нескольких эндпоинтов, misrouting одного
+  эндпоинта — сравнивая последовательный baseline с синхронизированным
+  last-byte burst; записывает только воспроизведённые им самим результаты,
+  с сырыми уликами.
+- **Метод** (из AGENT.md): **Predict** — `session_info` + `memory_search`
+  (endpoints), остаются кандидаты, меняющие персистентное состояние под
+  security-контролем с потенциалом коллизии → **Probe** — последовательный
+  baseline через `http_get`/`http_post`, затем синхронизированный burst
+  `http_race` (2–30 запросов одного хоста, last-byte sync) →
+  `diff_group_responses` ищет расхождения статусов/тел/таймингов/порядка →
+  **Prove** — минимизированное воспроизведение плюс проверка состояния после,
+  затем `memory_save_finding` (`type=race`) и `update_finding_status`.
+- **Собственный инструмент** (`tools/diff.py`): `diff_group_responses` —
+  `passive` (чисто локальное сравнение записанных ответов; парсит переданные
+  конверты, на некорректном вводе не падает).
+- **События**: `FindingCandidate` — публикуется платформой при
+  `memory_save_finding` (модуль `events` не объявляет; см. §11.2).
+- **Манифест**: единственный встроенный модуль с opt-in `platform_tools` —
+  `platform_tools: [http_race]` плюс гейт, добавленный модулем,
+  `interrupt_on: {http_race: true}`: burst гейтится HITL при **любом** профиле,
+  включая `yolo` (§7.2). `guardrails.yaml` отсутствует — собственных модульных
+  правил модуль не несёт.
+- **Учёт burst'ов** (§7.2): каждый burst списывает бюджет ×n, держит n
+  пермитов лимитера и один rate-слот на группу; максимум 10 групп за сессию.
 
 ---
 
@@ -1713,7 +1771,7 @@ error: session could not be opened: module loading failed, 2 problem(s):
 
 | Класс | `passive` | `network-write` | `verify` | `destructive` |
 |-------|-----------|-----------------|----------|----------------|
-| Инструменты | `http_get`, все `memory_*` (включая `update_finding_status`), `emit_event`, `session_info`, `generate_report`, инструменты модулей, декларированные `passive` | `http_post`, `http_put`, `http_delete` | по декларации (ни один поставляемый инструмент не декларирует `verify`) | по декларации — инструмент модуля без декларации по умолчанию `destructive`; инструменты MCP-серверов `mcp-<n>_<tool>` (§4.2) |
+| Инструменты | `http_get`, все `memory_*` (включая `update_finding_status`), `emit_event`, `session_info`, `generate_report`, инструменты модулей, декларированные `passive` | `http_post`, `http_put`, `http_delete` | `http_race` — поставляемый пример (opt-in для модуля `race-detector`); инструменты модулей — по декларации | по декларации — инструмент модуля без декларации по умолчанию `destructive`; инструменты MCP-серверов `mcp-<n>_<tool>` (§4.2) |
 | `paranoid` | — | ✅ гейты | ✅ гейты | ✅ гейты |
 | `normal` | — | — | ✅ гейты | ✅ гейты |
 | `yolo` | — | — | — | ✅ гейты |

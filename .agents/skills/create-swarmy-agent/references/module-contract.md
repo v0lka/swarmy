@@ -22,7 +22,7 @@ agents/<module-name>/
 The loader scans every immediate subdirectory of a root that contains
 `AGENT.md`. Roots: the built-in `agents/` directory (always) plus every
 `--agents-dir` / config `agents_dirs` root. A module name colliding with a
-built-in (`crawler`, `xss-detector`) or the virtual `generalist` is a load error
+built-in (`crawler`, `xss-detector`, `race-detector`) or the virtual `generalist` is a load error
 without override (AD-4).
 
 ## Frontmatter (`AGENT.md`)
@@ -39,6 +39,8 @@ model: "provider:model"          # optional; else the orchestrator's model
 mode: isolated                   # isolated (default) | fork
 interrupt_on:                    # optional: HITL gates on specific tools
   http_post: true
+platform_tools:                  # optional: opt-in platform tools (v1: http_race only)
+  - http_race
 events:                          # optional: event types the module emits
   - FindingCandidate
   - FingerprintObserved          # custom type → tools/event_models.py
@@ -54,7 +56,8 @@ result: my-detector/tools/result.py:MyResult   # optional
 | `model` | str | no | `provider:model` |
 | `mode` | `isolated` \| `fork` | no | default `isolated`; `fork` inherits the parent context and **cannot** be combined with a module `skills/` directory |
 | `interrupt_on` | map[str, bool] | no | add-only: `true` gates the tool in every profile; `false` on a profile-gated tool is a load error; the key must name a tool of this module's toolset (platform or own) |
-| `events` | list[str] | no | every name must be registered (built-in or own `event_models.py`) — otherwise load error |
+| `platform_tools` | list[str] | no | opt-in platform tools beyond the default subagent set — v1: `http_race` only (the synchronized `verify`-class burst); unknown, non-opt-in or duplicate entries are load errors; a module opting into a `verify`/`destructive`-class tool the profile leaves ungated must declare its `interrupt_on` gate (`http_race: true`) |
+| `events` | list[str] | no | every name must be registered (built-in or own `event_models.py`) — otherwise load error; platform-only types (see Events) are rejected here |
 | `guardrails` | str | no | path, default `./guardrails.yaml` |
 | `result` | str | no | strictly `<module>/tools/result.py:ClassName`; class must be a `BaseModel` subclass |
 
@@ -117,9 +120,17 @@ Risk class resolution order: `guardrails.yaml` `tool_classes` (own tools only)
 | `destructive` | gated | gated | gated |
 
 Platform HTTP tools: `http_get` → `passive`; `http_post`/`http_put`/`http_delete`
-→ `network-write`. All other platform tools are `passive`.
+→ `network-write`. All other platform tools are `passive` — with one opt-in
+exception: `http_race`, the synchronized burst, is `verify`-class and is issued
+only to a module declaring `platform_tools: [http_race]`; that module must also
+declare the `interrupt_on` gate for it (the profile matrix leaves `verify`
+ungated under `yolo`, so the load fails fast without the gate — the built-in
+`race-detector` shows the pattern).
 
 ## Platform tools available to every subagent
+
+The default set every subagent receives (plus `session_info`); `http_race` is
+**not** in it — opt-in via `platform_tools`:
 
 | Tool | Signature (abbreviated) |
 |---|---|
@@ -127,10 +138,11 @@ Platform HTTP tools: `http_get` → `passive`; `http_post`/`http_put`/`http_dele
 | `http_get` | `(url, headers?, query?, evidence=True, evidence_depth?) → ResponseRecord JSON` |
 | `http_post` / `http_put` | `(url, body?, headers?, query?, evidence?, evidence_depth?) → ResponseRecord JSON` |
 | `http_delete` | `(url, headers?, query?, evidence?, evidence_depth?) → ResponseRecord JSON` |
+| `http_race` | `(requests: list[RaceRequest], technique="last-byte", per_request_delay_ms?, evidence=True) → RaceBurstRecord JSON` — synchronized last-byte burst, **opt-in only**: issued solely to a module declaring `platform_tools: [http_race]` (verify class; pair it with its `interrupt_on` gate) |
 | `memory_search` | `(query, entity_types?=["endpoints"\|"findings"\|"facts"\|"notes"], limit=20) → [{entity_type, id, title_snippet, score}]` |
 | `memory_get` | `(entity_type, id) → entity JSON` |
 | `memory_upsert_endpoint` | `(host, method, path, parameters?, research_status?, out_of_scope?, notes?, auth_requirements?) → Endpoint`; publishes `EndpointsDiscovered`/`EndpointUpdated` |
-| `memory_save_finding` | `(type: xss\|sqli\|auth, severity, title, description, created_by, endpoint_ref?, evidence_refs?, reproduction?, cvss_vector?) → Finding` (status `candidate`); publishes `FindingCandidate` |
+| `memory_save_finding` | `(type: xss\|sqli\|auth\|race, severity, title, description, created_by, endpoint_ref?, evidence_refs?, reproduction?, cvss_vector?) → Finding` (status `candidate`); publishes `FindingCandidate` |
 | `update_finding_status` | `(finding_id, status: verified\|rejected, reason, severity?) → Finding`; publishes `FindingVerified`/`FindingRejected` |
 | `memory_link_attack_node` | `(kind: precondition\|finding\|goal, title, description?, finding_ref?, edges?=[{src, dst, kind: requires\|enables\|leads_to}]) → AttackNode`; publishes `AttackTreeUpdated` |
 | `memory_add_fact` | `(subject, predicate, obj, tags?, source?) → Fact` |
@@ -141,13 +153,21 @@ Platform HTTP tools: `http_get` → `passive`; `http_post`/`http_put`/`http_dele
 
 ## Events
 
-Built-in taxonomy (always registered; the platform publishes most of them
-itself — a module never emits them):
+Built-in taxonomy (always registered — 16 types; the platform publishes most of
+them itself — a module never emits them):
 
 `TargetSet`, `ScopeChanged`, `EndpointsDiscovered`, `EndpointUpdated`,
 `FindingCandidate`, `FindingVerified`, `FindingRejected`, `AttackTreeUpdated`,
-`GuardrailBlocked`, `TaskRequested`, `TaskCompleted`, `OperatorMessage`,
-`OperatorDecision`, `OutboundSecretWarn`.
+`GuardrailBlocked`, `OutboundSecretWarn`, `TaskRequested`, `TaskCompleted`,
+`SubagentNudged`, `OperatorMessage`, `OperatorDecision`, `RaceBurstExecuted`.
+
+Platform-only rows — `TargetSet`, `ScopeChanged`, `GuardrailBlocked`,
+`OutboundSecretWarn`, `TaskRequested`, `TaskCompleted`, `SubagentNudged`,
+`OperatorMessage`, `OperatorDecision`, `RaceBurstExecuted` — are unforgeable
+audit rows: they can be neither declared in `events:` nor emitted through
+`emit_event` (both reject them). The data-record types (`EndpointsDiscovered`,
+`EndpointUpdated`, `FindingCandidate`, `FindingVerified`, `FindingRejected`,
+`AttackTreeUpdated`) are the module-facing record surface and may be declared.
 
 A **custom type** = a public `BaseModel` subclass defined in
 `tools/event_models.py` (`model_config = ConfigDict(extra="forbid")`), registered
@@ -231,4 +251,4 @@ covers `tools/*.py` and `skills/**/*.py`.
 - `docs/development/architecture.md` §8 (contract), §6.6 (guardrail DSL), §7.2 (profiles)
 - `src/swarmy/modules/manifest.py`, `src/swarmy/modules/loader.py`,
   `src/swarmy/guardrails/models.py`, `src/swarmy/events/models.py`
-- Reference modules: `agents/crawler/`, `agents/xss-detector/`
+- Reference modules: `agents/crawler/`, `agents/xss-detector/`, `agents/race-detector/`

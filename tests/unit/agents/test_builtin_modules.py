@@ -1,6 +1,6 @@
 """Built-in module contract tests (arch §8.7, roadmap T5.1.1/T5.2.1).
 
-The two reference modules must load through the real ``ModuleLoader`` with
+The three reference modules must load through the real ``ModuleLoader`` with
 exactly the arch §8.7 table's tool/event/rule shape, all-passive module
 tools, and guardrails whose ``applies_to`` names real platform tools.
 """
@@ -28,7 +28,9 @@ pytestmark = pytest.mark.unit
 
 
 def _stub_platform_toolset(
-    module_name: str, declared_events: frozenset[str]
+    module_name: str,
+    declared_events: frozenset[str],
+    declared_platform_tools: frozenset[str] = frozenset(),
 ) -> dict[str, Callable[..., object]]:
     """The minimal platform toolset every built-in module expects.
 
@@ -56,6 +58,8 @@ def _stub_platform_toolset(
     }
     if declared_events:
         toolset["emit_event"] = stub
+    for tool_name in declared_platform_tools:
+        toolset[tool_name] = stub
     return toolset
 
 
@@ -74,14 +78,15 @@ def _module(registry: ModuleRegistry, name: str) -> LoadedModule:
 
 
 class TestBuiltinModulesLoad:
-    """AC: both reference modules load through the real loader."""
+    """AC: all three reference modules load through the real loader."""
 
-    def test_both_modules_load_as_builtins(self, builtins: ModuleRegistry) -> None:
-        """crawler + xss-detector are present with builtin source; generalist is virtual."""
-        assert set(builtins.names()) == {"crawler", "xss-detector", "generalist"}
+    def test_all_modules_load_as_builtins(self, builtins: ModuleRegistry) -> None:
+        """The built-in modules are present with builtin source; generalist is virtual."""
+        assert set(builtins.names()) == {"crawler", "xss-detector", "race-detector", "generalist"}
         assert {module.manifest.name for module in builtins.modules()} == {
             "crawler",
             "xss-detector",
+            "race-detector",
         }
         for module in builtins.modules():
             assert module.source == "builtin"
@@ -93,9 +98,18 @@ class TestBuiltinModulesLoad:
         """Declared events are exactly the §8.7 sets and all registered."""
         crawler = _module(builtins, "crawler")
         detector = _module(builtins, "xss-detector")
+        race_detector = _module(builtins, "race-detector")
         assert crawler.manifest.events == ["EndpointsDiscovered", "EndpointUpdated"]
         assert detector.manifest.events == ["FindingCandidate"]
-        for event in [*crawler.manifest.events, *detector.manifest.events]:
+        # No declared events (issue 32): both record events the prompt uses
+        # are platform-published (``memory_save_finding`` → FindingCandidate),
+        # and emitting them by hand is neither needed nor grantable.
+        assert race_detector.manifest.events == []
+        for event in [
+            *crawler.manifest.events,
+            *detector.manifest.events,
+            *race_detector.manifest.events,
+        ]:
             assert event in EVENT_TYPES
 
     def test_module_tools_have_docstrings_and_passive_risk(
@@ -105,6 +119,7 @@ class TestBuiltinModulesLoad:
         expected_tools = {
             "crawler": {"parse_robots_txt", "parse_sitemap_xml", "extract_links", "extract_forms"},
             "xss-detector": {"make_marker", "build_probe_url", "plan_payloads", "analyze_reflection", "safe_payload_report"},
+            "race-detector": {"diff_group_responses"},
         }
         for name, tools in expected_tools.items():
             module = _module(builtins, name)
@@ -137,3 +152,24 @@ class TestBuiltinModulesLoad:
         assert not any(
             gate for tool, gate in detector_gates.items() if tool != "http_post"
         ), "detector gated beyond the manifest POST gate"
+
+        race_detector = _module(builtins, "race-detector").subagent
+        race_tools: list[object] = race_detector["tools"]  # type: ignore[assignment]
+        # race-detector declares no ``events`` (issue 32: its record events are
+        # platform-published), so its platform set lacks ``emit_event`` —
+        # derived from the module's own declaration instead of re-assuming.
+        race_platform_names = set(
+            _stub_platform_toolset(
+                "x", frozenset(_module(builtins, "race-detector").manifest.events)
+            )
+        )
+        assert len(race_tools) == (
+            len(_module(builtins, "race-detector").tools)
+            + len(race_platform_names)
+            + 1  # + the opt-in http_race platform tool
+        )
+        race_gates: Mapping[str, bool] = race_detector["interrupt_on"]  # type: ignore[assignment]
+        assert race_gates.get("http_race") is True
+        assert not any(
+            gate for tool, gate in race_gates.items() if tool != "http_race"
+        ), "race-detector gated beyond the manifest http_race gate"

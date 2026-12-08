@@ -401,6 +401,104 @@ def test_body_size_counts_nested_structures() -> None:
     assert large.verdict is Verdict.BLOCK
 
 
+def test_burst_element_predicates_read_nested_requests() -> None:
+    """Issue 35: ``url_matches``/``header_matches``/``body_size_above`` see elements.
+
+    A declarative rule scoped to ``http_race`` must observe the per-element
+    fields nested under the group's ``requests`` list — the top-level read
+    alone left such rules silently inert on exactly the tool that writes
+    attacker-influenced bytes to the target (the operator's declared
+    control never fired). ``any_param_matches`` walked the leaves already;
+    the three key-addressed predicates must be depth-aware too.
+    """
+    rule = GuardrailRule(
+        id="admin-burst-guard",
+        applies_to=["http_race"],
+        condition=RuleCondition(url_matches=r"/admin"),
+        action="block",
+        severity="high",
+        message="no bursts against /admin",
+    )
+    pipeline = GuardrailPipeline(
+        module_guardrails=ModuleGuardrails(rules=[rule]), engine_rules_enabled=False
+    )
+    benign = pipeline.evaluate(
+        "http_race",
+        {"requests": [{"method": "GET", "url": "http://t.example.com/profile"}]},
+    )
+    assert benign.verdict is Verdict.ALLOW
+    admin = pipeline.evaluate(
+        "http_race",
+        {"requests": [{"method": "GET", "url": "http://t.example.com/admin/users"}]},
+    )
+    assert admin.verdict is Verdict.BLOCK
+    assert admin.feedback is not None
+    assert admin.feedback.rule_id == "admin-burst-guard"
+
+
+def test_burst_element_header_and_body_predicates_read_nested_requests() -> None:
+    """Issue 35: nested element headers and bodies feed the keyed predicates."""
+    header_rule = GuardrailRule(
+        id="internal-header-guard",
+        applies_to=["http_race"],
+        condition=RuleCondition(header_matches=r"^X-Internal$"),
+        action="block",
+        severity="low",
+        message="internal header must not be replayed in bursts",
+    )
+    body_rule = GuardrailRule(
+        id="big-burst-body-guard",
+        applies_to=["http_race"],
+        condition=RuleCondition(body_size_above=100),
+        action="block",
+        severity="low",
+        message="burst body too large",
+    )
+    pipeline = GuardrailPipeline(
+        module_guardrails=ModuleGuardrails(rules=[header_rule, body_rule]),
+        engine_rules_enabled=False,
+    )
+    header_hit = pipeline.evaluate(
+        "http_race",
+        {"requests": [{"method": "GET", "url": "http://t/", "headers": {"X-Mark": "X-Internal"}}]},
+    )
+    assert header_hit.verdict is Verdict.BLOCK
+    assert header_hit.feedback is not None
+    assert header_hit.feedback.rule_id == "internal-header-guard"
+    body_hit = pipeline.evaluate(
+        "http_race",
+        {"requests": [{"method": "POST", "url": "http://t/", "body": "y" * 200}]},
+    )
+    assert body_hit.verdict is Verdict.BLOCK
+    assert body_hit.feedback is not None
+    assert body_hit.feedback.rule_id == "big-burst-body-guard"
+
+
+def test_scan_cap_measures_the_largest_element_not_the_group() -> None:
+    """Issue 57: the F-10 cap is per element, not over the aggregate tree.
+
+    A group of three ~100 KiB elements serialises to ~300 KiB in aggregate —
+    over :data:`MAX_ARGS_SCAN_BYTES` — yet every element is far inside the
+    session body cap, and the module's own documented playbooks (a
+    multi-endpoint group with 20-60 KiB bodies) must not be refused up
+    front. Only a *single* element above the cap denies the call.
+    """
+    pipeline = GuardrailPipeline(engine_rules_enabled=False)
+
+    def _element(size: int) -> dict[str, object]:
+        return {"method": "POST", "url": "http://t.example.com/checkout", "body": "z" * size}
+
+    group = {"requests": [_element(100_000), _element(100_000), _element(100_000)]}
+    assert pipeline.evaluate("http_race", group).verdict is Verdict.ALLOW
+
+    oversized = {"requests": [_element(100_000), _element(MAX_ARGS_SCAN_BYTES + 1_024)]}
+    result = pipeline.evaluate("http_race", oversized)
+    assert result.verdict is Verdict.BLOCK
+    assert result.feedback is not None
+    assert result.feedback.rule_id == "invariant:args-scan-size-cap"
+    assert "largest element" in result.feedback.reason
+
+
 def test_guardrail_layer_alias_matches_feedback_values() -> None:
     """The layer alias is the exact arch §5.1 vocabulary."""
     assert GuardrailLayer.__args__ == ("invariant", "engine", "module", "judge")  # type: ignore[attr-defined]

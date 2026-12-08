@@ -38,7 +38,9 @@ CONDITIONAL_SUBAGENT_KEYS = {"model"}
 
 
 def _platform_toolset_factory(
-    module_name: str, declared_event_types: frozenset[str]
+    module_name: str,
+    declared_event_types: frozenset[str],
+    declared_platform_tools: frozenset[str] = frozenset(),
 ) -> dict[str, Callable[..., str]]:
     """Minimal stand-in for the session platform toolset (memory_*/emit_event)."""
 
@@ -64,13 +66,16 @@ def _platform_toolset_factory(
 
     # The HTTP tool names exist in every production toolset; the built-in
     # modules' guardrails.yaml rules reference them (T5.1.1/T5.2.1).
-    return {
+    toolset: dict[str, Callable[..., str]] = {
         "memory_probe": memory_probe,
         "http_get": http_get,
         "http_post": http_post,
         "http_put": http_put,
         "http_delete": http_delete,
     }
+    for tool_name in declared_platform_tools:
+        toolset[tool_name] = memory_probe
+    return toolset
 
 
 @pytest.mark.integration

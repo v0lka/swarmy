@@ -185,13 +185,19 @@ def format_duration(seconds: float) -> str:
     return f"{minutes}m{rest:02d}s"
 
 
-def key_arg(args: str) -> str:
+def key_arg(args: str, tool_name: str = "") -> str:
     """The headline ``key=value`` of one tool call's JSON arguments.
 
     The first preferred key present wins (``url`` for HTTP tools, the
     subagent/description for ``task``); otherwise the first key. Long values
     are cut to :data:`KEY_ARG_MAX` characters; unparsable arguments show
     nothing.
+
+    A synchronized burst (``http_race``) gets its own headline (issue 33 of
+    the race review): the group size, the target host, the methods and the
+    configured delays — the facts an operator needs before approving a
+    verify-class burst of up to 30 concurrent requests — instead of an
+    arbitrary single argument (``evidence=True``) hiding the targets.
     """
     try:
         parsed = json.loads(args)
@@ -199,6 +205,8 @@ def key_arg(args: str) -> str:
         return ""
     if not isinstance(parsed, dict):
         return ""
+    if tool_name == "http_race" and isinstance(parsed.get("requests"), list):
+        return _race_headline(parsed)
     name = next((key for key in _KEY_ARG_PREFERENCE if key in parsed), None)
     if name is None:
         name = min(parsed) if parsed else ""
@@ -211,6 +219,40 @@ def key_arg(args: str) -> str:
     return f"{name}={text}"
 
 
+def _race_headline(parsed: dict[str, object]) -> str:
+    """``n=6 · host · GET+POST · delays 0/200ms`` for one ``http_race`` call."""
+    raw_requests = parsed.get("requests")
+    requests: list[object] = raw_requests if isinstance(raw_requests, list) else []
+    elements = [item for item in requests if isinstance(item, dict)]
+    host = ""
+    for item in elements:
+        url = item.get("url")
+        if isinstance(url, str):
+            rest = url.split("://", 1)[-1]
+            host = rest.split("/", 1)[0]
+            break
+    methods: list[str] = []
+    for item in elements:
+        method = item.get("method")
+        if isinstance(method, str) and method not in methods:
+            methods.append(method)
+    parts = [f"n={len(requests)}"]
+    if host:
+        parts.append(host)
+    if methods:
+        parts.append("+".join(methods))
+    delays = parsed.get("per_request_delay_ms")
+    if isinstance(delays, list) and delays and any(
+        isinstance(delay, int) and delay > 0 for delay in delays
+    ):
+        numeric = [delay if isinstance(delay, int) else 0 for delay in delays]
+        parts.append(f"delays {min(numeric)}/{max(numeric)}ms")
+    text = " · ".join(parts)
+    if len(text) > KEY_ARG_MAX:
+        text = text[: KEY_ARG_MAX - 1] + "…"
+    return text
+
+
 def http_status(result: str, tool_name: str) -> str:
     """The HTTP status code of an ``http_*`` result, when it is obvious.
 
@@ -221,14 +263,20 @@ def http_status(result: str, tool_name: str) -> str:
     re-projected on every repaint and bodies reach hundreds of KB. A
     plain-text ``HTTP/1.1 200 OK`` or bare ``200`` head is read too.
     Anything else yields ``""`` — no guesswork on model prose.
+
+    ``http_race`` is excluded (issue 33): its first ``status`` belongs to
+    ``requests[0]`` of up to 30 elements, and one element's code presented
+    as the burst outcome misleads exactly the approval the surface is
+    supposed to evidence — the burst's headline carries the group summary
+    instead.
     """
-    if not tool_name.startswith("http_"):
-        return ""
-    if result.startswith("{"):
-        match = re.search(r'"status"\s*:\s*(\d{3})\b', result[:_STATUS_SCAN_BYTES])
+    if tool_name != "http_race" and tool_name.startswith("http_"):
+        if result.startswith("{"):
+            match = re.search(r'"status"\s*:\s*(\d{3})\b', result[:_STATUS_SCAN_BYTES])
+            return match.group(1) if match else ""
+        match = re.match(r"^\s*(?:HTTP/[\d.]+ )?(\d{3})\b", result)
         return match.group(1) if match else ""
-    match = re.match(r"^\s*(?:HTTP/[\d.]+ )?(\d{3})\b", result)
-    return match.group(1) if match else ""
+    return ""
 
 
 def delegation_views(
@@ -335,7 +383,7 @@ class ThreadProjector:
                         id=call.id,
                         name=call.name,
                         args=call.args,
-                        key_arg=key_arg(call.args),
+                        key_arg=key_arg(call.args, call.name),
                         status="running",
                         duration=durations.get(call.id, ""),
                         label=labels.get(call.id, ""),

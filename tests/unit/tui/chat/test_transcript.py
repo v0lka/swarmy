@@ -10,6 +10,7 @@ cursor, ``task`` rows switching the agent chip, §6.8 masking).
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
@@ -365,6 +366,65 @@ def test_helper_formats() -> None:
     assert format_duration(5.26) == "5.3s"
     assert format_duration(134) == "2m14s"
     assert format_duration(-1) == "0ms"
+
+
+def test_race_burst_headline_summarizes_the_group() -> None:
+    """Issue 33: ``http_race`` gets a burst headline, not a single argument.
+
+    The four single-request ``http_*`` tools surface ``url=…``; the burst's
+    arbitrary-key fallback used to render ``evidence=True`` (or a cut of
+    ``requests=[{…``) with the targets hidden — exactly what an operator
+    must see *before* approving a verify-class call of up to 30 concurrent
+    requests. The headline carries the group size, the target host, the
+    methods and the configured delays.
+    """
+    args = json.dumps(
+        {
+            "requests": [
+                {"method": "POST", "url": "http://t.example.com/checkout", "body": "x"},
+                {"method": "GET", "url": "http://t.example.com/cart"},
+            ],
+            "technique": "last-byte",
+            "per_request_delay_ms": [0, 200],
+            "evidence": True,
+        }
+    )
+    assert key_arg(args, "http_race") == "n=2 · t.example.com · POST+GET · delays 0/200ms"
+    # no positive delay → no delays part; the host drops the scheme
+    undelayed = json.dumps(
+        {
+            "requests": [{"method": "GET", "url": "https://t.example.com/ping"}],
+            "per_request_delay_ms": [0],
+        }
+    )
+    assert key_arg(undelayed, "http_race") == "n=1 · t.example.com · GET"
+    # a huge group is cut to the shared key-arg width, never spilling
+    huge = json.dumps(
+        {
+            "requests": [
+                {"method": "GET", "url": f"http://host-{i}.example.com/long/path"} for i in range(30)
+            ]
+        }
+    )
+    assert len(key_arg(huge, "http_race")) <= 60  # KEY_ARG_MAX, ellipsis included
+    # degenerate shapes fall back to the generic path, never crash
+    assert key_arg(json.dumps({"requests": "not-a-list"}), "http_race") == "requests=not-a-list"
+    assert key_arg(json.dumps({"evidence": True}), "http_race") == "evidence=true"
+
+
+def test_http_status_is_suppressed_for_race_bursts() -> None:
+    """Issue 33: one element's status must not stand in for the burst outcome.
+
+    The burst result's first ``status`` belongs to ``requests[0]`` of up to
+    30 elements — rendering it as the tool-line status would read
+    ``✓ 200`` while elements 2..n timed out or returned 500, on the very
+    surface that is supposed to evidence a race. The headline carries the
+    group summary instead.
+    """
+    result = json.dumps({"requests": [{"status": 200}, {"status": None}]})
+    assert http_status(result, "http_race") == ""
+    # an element-level status deep in the tree never leaks either
+    assert http_status(json.dumps({"requests": [{"status": 503}]}), "http_race") == ""
 
 
 # ---------------------------------------------------------------------------

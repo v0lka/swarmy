@@ -168,6 +168,11 @@ before the first LLM call; all problems of all modules are reported together):
   `AttackTreeUpdated`, …) yourself.
 - **`interrupt_on`** only adds gates (`true`); `false` on a profile-gated tool is
   a load error; keys must name tools of this module's toolset.
+- **`platform_tools`** opts into platform tools beyond the default set — v1:
+  `http_race` only (the synchronized `verify`-class burst). Unknown, non-opt-in
+  or duplicate entries are load errors, and the module must declare the
+  `interrupt_on` gate for the opted-in tool (the profile leaves `verify` ungated
+  under `yolo`); the built-in `race-detector` is the reference.
 - **`guardrails.yaml`**: unique `id`s, non-empty `condition`, `applies_to` naming
   real tools, `tool_classes` for own tools only, regexes ≤ 512 characters and
   compile-time safe, `action: block` only in v0.1.

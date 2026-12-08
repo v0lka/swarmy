@@ -30,10 +30,12 @@ from swarmy.events import (
     JsonValue,
     make_emit_tool,
 )
+from swarmy.memory.models import FindingType
 from swarmy.memory.schema import MIGRATIONS
 from swarmy.memory.search import Fts5SearchIndex
 from swarmy.memory.store import MemoryStore
-from swarmy.tools.platform import make_memory_tools
+from swarmy.tools.http.models import RaceRequest
+from swarmy.tools.platform import make_memory_tools, substitute_secret_args
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping
@@ -75,9 +77,7 @@ class _EmitRecorder:
 @pytest.fixture
 async def platform_env(
     tmp_path: Path,
-) -> AsyncIterator[
-    tuple[dict[str, object], MemoryStore, _EmitRecorder, aiosqlite.Connection]
-]:
+) -> AsyncIterator[tuple[dict[str, object], MemoryStore, _EmitRecorder, aiosqlite.Connection]]:
     """Real store + real emit tool wrapped in a recorder; ready-to-use tools."""
     db = Database(tmp_path / "memory.sqlite", MIGRATIONS)
     await db.open()
@@ -196,9 +196,7 @@ async def test_save_finding_publishes_candidate_and_json_reads(
     assert hits
     assert set(hits[0]) == {"entity_type", "id", "title_snippet", "score"}
     assert hits[0]["entity_type"] == "findings"
-    filtered = json.loads(
-        str(await tools["memory_search"]("Reflected", entity_types=["findings"]))
-    )
+    filtered = json.loads(str(await tools["memory_search"]("Reflected", entity_types=["findings"])))
     assert filtered == hits
     with pytest.raises(ValueError, match="entity_types items must be"):
         await tools["memory_search"]("Reflected", entity_types=["bogus"])
@@ -270,22 +268,28 @@ async def test_add_fact_and_note_return_json(
 ) -> None:
     """Facts/notes are plain JSON records; search finds them via FTS."""
     tools, _store, recorder, _conn = platform_env
-    fact = json.loads(str(await tools["memory_add_fact"](
-        subject="framework", predicate="runs", obj="Django 4.2", tags=["stack"]
-    )))
+    fact = json.loads(
+        str(
+            await tools["memory_add_fact"](
+                subject="framework", predicate="runs", obj="Django 4.2", tags=["stack"]
+            )
+        )
+    )
     assert (fact["subject"], fact["predicate"], fact["obj"]) == (
         "framework",
         "runs",
         "Django 4.2",
     )
-    note = json.loads(str(await tools["memory_add_note"](
-        text="admin panel at /admin", tags=["recon"], author="crawler"
-    )))
+    note = json.loads(
+        str(
+            await tools["memory_add_note"](
+                text="admin panel at /admin", tags=["recon"], author="crawler"
+            )
+        )
+    )
     assert note["text"] == "admin panel at /admin"
     assert recorder.envelopes == []  # facts/notes publish no v0.1 events
-    hits = json.loads(
-        str(await tools["memory_search"]("Django", entity_types=["facts"]))
-    )
+    hits = json.loads(str(await tools["memory_search"]("Django", entity_types=["facts"])))
     assert hits
     assert hits[0]["id"] == fact["id"]
 
@@ -387,3 +391,101 @@ async def test_upsert_endpoint_cannot_clear_out_of_scope_mark(
     unmarked = [row for row in await store.list_endpoints() if row.path == "/open"]
     assert len(unmarked) == 1
     assert unmarked[0].out_of_scope is False
+
+
+async def test_save_finding_docstring_enumerates_every_finding_type(
+    platform_env: tuple[dict[str, object], MemoryStore, _EmitRecorder, aiosqlite.Connection],
+) -> None:
+    """Issue 34 drift guard: the LLM-facing type list matches ``FindingType``.
+
+    The runtime tool description is the model's contract (AGENTS.md: LLM-
+    facing docstrings are precise): a stale enumeration (``xss``/``sqli``/
+    ``auth`` only) teaches a ``race-detector`` turn to file its finding as
+    ``auth`` — ``FindingDraft`` validates against the enum, so the wrong
+    choice is accepted silently and neither the Findings panel nor the
+    report can correct it afterwards.
+    """
+    tools, _store, _recorder, _conn = platform_env
+    docstring = tools["memory_save_finding"].__doc__ or ""
+    for member in FindingType:
+        assert member.value in docstring, (
+            f"the memory_save_finding docstring does not mention the finding "
+            f"type {member.value!r} (issue 34: the LLM-facing enumeration "
+            "drifted from the FindingType enum)"
+        )
+    # the source of truth is named, so the next reader knows where to sync
+    assert "FindingType" in docstring
+
+
+# ---- by-name secret substitution over typed tool arguments (issue 12) ----
+
+
+def test_substitute_secret_args_resolves_nested_base_model_arguments() -> None:
+    """Issue 12: the ``BaseModel`` branch resolves typed tool arguments.
+
+    ``http_race`` arrives from L0 as ``list[RaceRequest]`` (pydantic models,
+    not dicts): the substitution must walk the model's fields, resolve the
+    ``<masked:name>`` references inside the string leaves and return a
+    *copy* — the caller's model (the one the middleware/digest already
+    evaluated in reference form) stays untouched.
+    """
+    group = [
+        RaceRequest(
+            method="GET",
+            url="http://app.example.com/probe?i=0",
+            headers={"authorization": "Bearer <masked:session-a>"},
+        ),
+        RaceRequest(
+            method="POST",
+            url="http://app.example.com/probe?i=1",
+            headers={"x-session": "<masked:session-b>"},
+            body="token=<masked:session-a>",
+        ),
+    ]
+    secrets = {"session-a": "alpha-value", "session-b": "beta-value"}
+    resolved = substitute_secret_args(group, secrets)
+
+    assert isinstance(resolved, list)
+    first, second = resolved
+    assert isinstance(first, RaceRequest)
+    assert isinstance(second, RaceRequest)
+    assert first.headers["authorization"] == "Bearer alpha-value"
+    assert second.headers["x-session"] == "beta-value"
+    assert second.body == "token=alpha-value"
+    assert second.method == "POST"  # non-string scalars pass through
+    # the originals keep the reference form (evidence/audit parity: the
+    # journal digest of the call is computed from the reference form)
+    assert group[0].headers["authorization"] == "Bearer <masked:session-a>"
+    assert group[1].body == "token=<masked:session-a>"
+    assert resolved is not group
+    assert resolved[0] is not group[0]
+
+
+def test_substitute_secret_args_walks_plain_trees_of_models_and_dicts() -> None:
+    """Mixed mapping/model/list trees resolve at every depth (issue 12)."""
+    tree = {
+        "requests": [
+            RaceRequest(
+                method="GET",
+                url="http://app.example.com/x",
+                query={"token": "<masked:session-a>"},
+            ),
+        ],
+        "note": "uses <masked:session-a>",
+        "count": 3,
+    }
+    resolved = substitute_secret_args(tree, {"session-a": "alpha-value"})
+    request = resolved["requests"][0]
+    assert isinstance(request, RaceRequest)
+    assert request.query["token"] == "alpha-value"
+    assert resolved["note"] == "uses alpha-value"
+    assert resolved["count"] == 3
+
+
+def test_substitute_secret_args_unknown_reference_raises() -> None:
+    """A dangling reference inside a model fails loudly (never leaks out)."""
+    group = [
+        RaceRequest(method="GET", url="http://app.example.com/x", headers={"a": "<masked:nope>"})
+    ]
+    with pytest.raises(ValueError, match="unknown secret reference <masked:nope>"):
+        substitute_secret_args(group, {"session-a": "alpha-value"})

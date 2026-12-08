@@ -29,7 +29,9 @@ if TYPE_CHECKING:
 
 
 def _platform_toolset(
-    module_name: str, declared_event_types: frozenset[str]
+    module_name: str,
+    declared_event_types: frozenset[str],
+    declared_platform_tools: frozenset[str] = frozenset(),
 ) -> dict[str, Callable[..., object]]:
     """A minimal platform toolset with the HTTP tools the generalist gates."""
     del module_name
@@ -46,6 +48,8 @@ def _platform_toolset(
     }
     if declared_event_types:
         toolset["emit_event"] = tool
+    for tool_name in declared_platform_tools:
+        toolset[tool_name] = tool
     return toolset
 
 

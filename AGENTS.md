@@ -28,6 +28,14 @@ Rules:
 - Everything in this repository — design documents, code, identifiers, comments, docstrings, CLI/UI strings, commit messages — is **English** (documented exception: the translated user guide `docs/userguide-ru.md`).
 - Traceability comments pointing back to the design documents in code are welcome.
 
+## Specifications
+
+The `specs/` tree is a self-standing specification system describing current system behavior — canonical for agents making changes (the design documents above remain the historical canon of what was decided and why). Before making structural changes, read the relevant spec:
+
+- Start with `specs/INDEX.md` — the task → spec navigation table (which spec governs a change).
+- `specs/META.md` defines the spec formats, cross-reference rules, and the update protocol (update the affected spec in the same change; keep `INDEX.md` in sync with the file set).
+- A discrepancy between a spec and the code indicates a defect in one of them — determine which by context and fix it in the same change.
+
 ## Workflow
 
 - One roadmap task = one reviewable PR. Its What/Where/How/acceptance criteria are in the roadmap; `Where` paths come from the architecture document.

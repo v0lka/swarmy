@@ -64,7 +64,9 @@ class SwarmyTui(App[None]):
     def __init__(self, session: Session, *, opening_goal: str | None = None) -> None: ...
 ```
 
-The tab strip and the layout regime (from `tui/state.py`):
+The tab strip and the layout regime (from `tui/state.py`; the regime
+switch is pinned by `tests/unit/tui/test_app_layout.py` — wide at 100×24,
+the resize round-trip):
 
 ```python
 CHAT_TAB: Final[str] = "panel-chat"
@@ -216,7 +218,8 @@ shown panel.
 
 The session worker — one worker inside the Textual event loop; the
 orchestrator step runs as a **task** while the loop keeps serving batches
-(D44, single-writer AD-8):
+(D44, single-writer AD-8; pinned by `tests/unit/tui/test_app_harness.py`
+and `tests/unit/tui/test_wait_until.py`):
 
 ```text
 _session_worker (work exclusive=True)
@@ -273,32 +276,39 @@ any focus (digits stay navigation until the composer is focused).
   the `subscribe()` return typing) create no runtime coupling — never the
   L0 stack (the graph-result
   readers `orchestrator_reply` / `orchestrator_todos` /
-  `delegation_transcripts` are duck-typed for exactly this reason).
+  `delegation_transcripts` are duck-typed for exactly this reason) —
+  enforced by `test_tui_imports_pull_no_core_or_l0`
+  (`tests/unit/tui/test_state.py`).
 - Panels never mutate the session: every write goes through a facade seam
   (`send_operator_message`, `nudge_subagent`, `submit_decision`, `close`),
-  so it is journaled exactly like a headless step.
+  so it is journaled exactly like a headless step — enforced by
+  `tests/integration/tui/test_tui_dependency_inversion.py`.
 - Events are never dropped — the coalescing queue only collapses redundant
-  redraws; every appended envelope reaches the feed exactly once.
+  redraws; every appended envelope reaches the feed exactly once — enforced
+  by the coalescing tests (`tests/unit/tui/test_state.py`).
 - Nothing that carries operator state is re-mounted on a resize: the body
   is one grid in both regimes, only classes (and the Chat tab) change; the
-  draft, the transcript scroll and the strip's `active` state survive.
+  draft, the transcript scroll and the strip's `active` state survive —
+  enforced by `tests/unit/tui/test_app_layout.py` (the resize round-trip).
 - The dirty-tab model: a panel the current regime hides is never
   repainted; its tab goes stale and is rendered exactly once on activation.
 - One orchestrator step at a time (the step task is the single writer,
   AD-8): no second step starts before the previous one completed, and a
-  cancelled step is fully settled before `Session.close()` runs.
+  cancelled step is fully settled before `Session.close()` runs — enforced
+  by `tests/unit/tui/test_app_harness.py`.
 - Every target- or model-derived string shown passes through
   `SessionView.mask`/`display`/`display_parts` (secrets masked, §6.8
   markers rendered — never printed verbatim); raw content appears only in
   the findings card and the evidence viewer, which are §6.8-sanctioned
-  raw surfaces.
+  raw surfaces — enforced by `tests/unit/tui/test_render.py`.
 - The §6.8 red background of untrusted spans is a Rich style applied by
   `tui/render.py` to the text itself — not a theme token, so the palette
-  can never restyle it away; `styles.tcss` uses `$variables` only.
+  can never restyle it away; `styles.tcss` uses `$variables` only —
+  enforced by `tests/unit/tui/test_theme.py`.
 - The transcript is the full context window of the inspected agent (what
   its model sees), not a curated chat log; the thread cache is keyed by
   `thread_agent` so a switched target never renders the previous agent's
-  thread.
+  thread — enforced by `tests/unit/tui/chat/test_transcript.py`.
 - A failed worker pass, decision or panel render degrades to the bounded
   system error line (rendered in the transcript as red `system` rows) —
   never a console crash.
@@ -311,7 +321,8 @@ None of its own: the console is parameterized entirely by the open session
 (`profile`, `mode`, target, modules — shown in the header, the Session tab
 and the help modal's about block). The two regime thresholds
 (`WIDE_MIN_WIDTH = 100`, `WIDE_MIN_HEIGHT = 24`) are code constants pinned
-to the stylesheet breakpoints by a unit test. The `tail_size` / `feed_max`
+to the stylesheet breakpoints by a unit test (`tests/unit/tui/test_app_layout.py`).
+The `tail_size` / `feed_max`
 constructor parameters of `TuiState` are test seams, not a config surface.
 
 ## Extension Points

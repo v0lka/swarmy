@@ -691,3 +691,141 @@ def test_tools_may_import_riskclass_without_cycle() -> None:
             del sys.modules[name]
         for name, module in snapshot.items():
             sys.modules[name] = module
+
+
+# ---------------------------------------------------------------------------
+# Structural pins from the spec tree (specs/architecture, specs/contracts):
+# claims the RULES table alone cannot police. Each test cites the spec
+# statement it enforces; the pins fail loudly when the code drifts from the
+# documented boundary instead of failing silently.
+# ---------------------------------------------------------------------------
+
+#: The closed set of files that may import an L0 root at all — the wrapper
+#: table of specs/architecture/layers.md / the specs/contracts/l0-deepagents.md
+#: boundary rule: nine module-level wrappers plus the lazy function-local
+#: ``init_chat_model`` import of ``core/session.py::_chat_model`` (the judge
+#: model seam). Every other file under ``src/swarmy`` — the module loader
+#: included — imports no L0 root.
+L0_WRAPPER_FILES: frozenset[str] = frozenset(
+    {
+        "core/engine.py",
+        "core/runtime.py",
+        "core/hitl.py",
+        "core/nudges.py",
+        "core/skills.py",
+        "core/mcp.py",
+        "core/session.py",
+        "guardrails/pipeline.py",
+        "tools/projector.py",
+        "tools/errors.py",
+    }
+)
+
+
+def _files_importing_l0(root: Path | None = None) -> set[str]:
+    """Relative paths of the files under ``root`` importing an L0 root at runtime.
+
+    Module-level and function-local imports alike (the lazy ``_chat_model``
+    import of ``core/session.py`` counts); ``TYPE_CHECKING``-only imports do
+    not — they create no runtime coupling (the same reading as the gate).
+    """
+    root = SRC_ROOT if root is None else root
+    offenders: set[str] = set()
+    for path in _iter_swarmy_sources(root):
+        module = _module_name(path, root)
+        current_package = "swarmy" if module == "swarmy" else module.rpartition(".")[0]
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        if any(
+            name.split(".")[0] in L0_ROOTS and not typing_only
+            for name, typing_only in _imported_roots(tree, current_package)
+        ):
+            offenders.add(path.relative_to(root).as_posix())
+    return offenders
+
+
+def test_l0_imports_are_confined_to_the_wrapper_set() -> None:
+    """Direct L0 imports exist only in the nine wrappers plus the lazy judge seam.
+
+    The ``forbid_l0`` rows cannot police ``swarmy.core`` and ``swarmy.modules``
+    (the wrapper files live in those packages, so their rules set no
+    ``forbid_l0``) — this pin is what catches a *new* ``core/`` or ``modules/``
+    file importing deepagents or langchain directly, and what keeps the
+    documented wrapper table honest when a wrapper is renamed or removed.
+    specs/architecture/layers.md invariant ("direct L0 imports exist only in
+    the nine wrapper files … plus the lazy ``_chat_model`` import") and
+    specs/contracts/l0-deepagents.md boundary rule ("every other swarmy
+    package imports no L0 root at all"; the loader "composes the SubAgent
+    dicts without importing an L0 root itself").
+    """
+    assert _files_importing_l0() == L0_WRAPPER_FILES, (
+        "files importing L0 roots must match the documented wrapper set — update "
+        "the wrapper table in specs/architecture/layers.md together with this pin"
+    )
+
+
+def test_create_deep_agent_has_exactly_one_call_site() -> None:
+    """``create_deep_agent`` is called from exactly one place: ``Engine._compile``.
+
+    specs/domains/session/engine.md invariant 1 / the
+    specs/contracts/l0-deepagents.md interface table (G3): ``core/engine.py``
+    is the single place swarmy touches the untyped L0 assembly API. A second
+    call site anywhere in the tree would mean orchestration logic outside the
+    audited seam — and an unreviewed widening of the only ``ANN401``-relaxed
+    file.
+    """
+    call_sites: list[str] = []
+    for path in _iter_swarmy_sources():
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            if isinstance(node.func, ast.Name) and node.func.id == "create_deep_agent":
+                call_sites.append(path.relative_to(SRC_ROOT).as_posix())
+            elif isinstance(node.func, ast.Attribute) and node.func.attr == "create_deep_agent":
+                call_sites.append(path.relative_to(SRC_ROOT).as_posix())
+    assert call_sites == ["core/engine.py"], (
+        f"create_deep_agent must be called only from core/engine.py, found: {call_sites}"
+    )
+
+
+def test_no_source_reads_environment_variables() -> None:
+    """Nothing under ``src/swarmy`` reads the process environment.
+
+    specs/domains/configuration.md ("There are no environment variables:
+    nothing in ``swarmy`` reads ``os.environ`` — all inputs are the flags,
+    the YAML documents and the TTY probe") and specs/domains/cli.md ("The
+    environment contributes nothing"). A stray ``os.environ``/``os.getenv``
+    access would open an undeclared configuration surface that bypasses the
+    fail-fast resolution chain and the audit snapshot.
+    """
+    offenders: list[str] = []
+    for path in _iter_swarmy_sources():
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and node.id in {"environ", "getenv"}:
+                offenders.append(f"{path.relative_to(SRC_ROOT).as_posix()}: {node.id}")
+            elif isinstance(node, ast.Attribute) and node.attr in {"environ", "getenv"}:
+                offenders.append(f"{path.relative_to(SRC_ROOT).as_posix()}: {node.attr}")
+    assert not offenders, f"src/swarmy must not read the environment: {offenders}"
+
+
+def test_projector_module_imports_nothing_from_swarmy() -> None:
+    """``tools/projector.py`` imports nothing from swarmy (context-projection.md).
+
+    The RULES row for ``swarmy.tools.projector`` only forbids
+    ``core``/``modules``/``tui``; specs/domains/context-projection.md is
+    stricter: the projector is a pure ``str -> str`` sanitizer whose secret
+    rules are injected at construction ("the projector module imports nothing
+    from ``swarmy``", arch §2.5). A swarmy import here would let the
+    sanitization boundary reach back into the domain core.
+    """
+    path = SRC_ROOT / "tools" / "projector.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    swarmy_imports = [
+        name
+        for name, _typing_only in _imported_roots(tree, "swarmy.tools")
+        if name == "swarmy" or name.startswith("swarmy.")
+    ]
+    assert not swarmy_imports, (
+        f"the projector must stay a swarmy-free leaf, found: {swarmy_imports}"
+    )

@@ -35,46 +35,15 @@ portable folder — `session.yaml` (audit snapshot), `secrets.yaml` (mode 600),
 
 ## Core Types
 
-The owner of every component (built only through `open`/`resume`):
+The owner of every component (built only through `open`/`resume`; full
+signatures in `src/swarmy/core/session.py` — behavior enforced by
+`tests/unit/core/test_session.py`): `Session.open(config, session_dir,
+secrets?, model?, judge_model?, report_tool_factory?)` / `Session.resume(session_dir,
+model?, judge_model?, report_tool_factory?)` / `close()`, plus the operator
+seams `set_mode` (arch §9.5), `extend_scope` (§6.3), `nudge_subagent` (§9.4)
+and the `uptime` property.
 
-```python
-class Session:
-    def __init__(self, *, config: SessionConfig, session_dir: Path) -> None: ...
-
-    @classmethod
-    async def open(
-        cls,
-        *,
-        config: SessionConfig,
-        session_dir: Path,
-        secrets: SecretsConfig | None = None,
-        model: str | BaseChatModel | None = None,
-        judge_model: BaseChatModel | None = None,
-        report_tool_factory: ReportToolFactory | None = None,
-    ) -> Session: ...
-
-    @classmethod
-    async def resume(
-        cls,
-        *,
-        session_dir: Path,
-        model: str | BaseChatModel | None = None,
-        judge_model: BaseChatModel | None = None,
-        report_tool_factory: ReportToolFactory | None = None,
-    ) -> Session: ...
-
-    async def close(self) -> None: ...
-
-    # operator seams (arch §9.5, §6.3, §9.4)
-    async def set_mode(self, mode: str, *, model: str | BaseChatModel | None = None) -> None: ...
-    async def extend_scope(self, entries: ScopeEntries, *, operator_comment: str = "") -> None: ...
-    async def nudge_subagent(self, correlation_id: str, text: str) -> None: ...
-
-    @property
-    def uptime(self) -> float: ...
-```
-
-The typed fail-fast errors:
+Typed fail-fast errors (exit path of every start failure):
 
 ```python
 class SessionError(Exception):
@@ -86,31 +55,20 @@ class SessionExistsError(SessionError):
 
 The report seam — `swarmy.core` never imports `swarmy.report`; the
 composition root (`cli.py`, L2) injects the report package's factory through
-this structural protocol:
+this structural protocol (`__call__(store, session_dir, base_url, scope_labels,
+statistics) -> report tool callable`, all keyword-only — enforced by
+`tests/unit/report/test_generator.py` and the packaging import rules):
 
 ```python
-class ReportToolFactory(Protocol):
-    def __call__(
-        self,
-        *,
-        store: MemoryStore,
-        session_dir: Path,
-        base_url: str,
-        scope_labels: Sequence[str],
-        statistics: Callable[[], Awaitable[ReportStatistics]],
-    ) -> Callable[..., object]: ...
+class ReportToolFactory(Protocol): ...
 ```
 
 The single SQLite file manager (one dedicated connection per subsystem —
-domain memory, event journal, search index, checkpointer):
+domain memory, event journal, search index, checkpointer; pragmas and
+schema-version handling enforced by `tests/unit/core/test_database.py`):
 
 ```python
-class Database:
-    def __init__(self, path: Path, migrations: Sequence[tuple[int, str]]) -> None: ...
-    async def open(self) -> None: ...
-    async def connection(self, subsystem: str) -> aiosqlite.Connection: ...
-    async def close(self) -> None: ...
-    async def checkpoint(self) -> None: ...  # truncating WAL checkpoint
+class Database: ...  # open/connection(subsystem)/checkpoint/close
 
 class DatabaseSchemaError(RuntimeError):
     """The session database was written by a *newer* schema (#30)."""
@@ -119,7 +77,9 @@ class DatabaseSchemaError(RuntimeError):
 ## Flow
 
 `Session.open` — compose a brand-new session (the shared `_compose`
-sequence, 11 steps):
+sequence, 11 steps; the cross-layer trace is
+[../../architecture/data-flow.md](../../architecture/data-flow.md), the
+per-step enforcement `tests/unit/core/test_session.py`):
 
 ```text
 open(config, session_dir, secrets?, model?, judge_model?, report_tool_factory?)
@@ -178,28 +138,35 @@ close()
   creates a journal, bus, store, client or engine instance.
 - Every component is built on the single `Database`; each logical subsystem
   gets exactly one dedicated connection (`memory`, `events`, `search`,
-  `checkpointer`).
+  `checkpointer`) — enforced by `tests/unit/core/test_database.py`.
 - Session start is fail-fast: all config, manifest, guardrail and
-  name-collision problems surface before the first LLM call.
+  name-collision problems surface before the first LLM call — enforced by
+  `tests/unit/test_cli_full.py` and `tests/unit/core/test_config.py`.
 - A failed `open`/`resume` leaves no leaked resources behind — the handler
-  closes the partially composed session before re-raising the typed error.
+  closes the partially composed session before re-raising the typed error
+  (enforced by `tests/unit/core/test_session.py`).
 - `SessionExistsError` escapes before anything is composed, so no resource
   is open when it does.
 - The emit tool wiring is journal-first: `make_emit_tool` closes over
-  (journal, bus) and every event is appended to the journal before fan-out.
+  (journal, bus) and every event is appended to the journal before fan-out
+  (enforced by `tests/unit/events/`).
 - `swarmy.core` imports neither `swarmy.tui` nor `swarmy.report`: the report
   tool enters through the `ReportToolFactory` protocol, the TUI through the
-  `SessionView` facade.
+  `SessionView` facade (enforced by `tests/unit/test_architecture.py`).
 - Raw secret values live only in `secrets.yaml` (mode 600); the snapshot
-  carries the masked reference map, and resume drops it before validation.
+  carries the masked reference map, and resume drops it before validation
+  (enforced by `tests/unit/core/test_secrets.py`).
 - `close` is idempotent and always drains judge tasks before shutting the
   bus and the store down.
 - Operator actions journal their decision through the platform emit tool
-  (journal row precedes subscriber notification).
+  (journal row precedes subscriber notification) — enforced by
+  `tests/unit/core/test_hitl.py`, `test_nudges.py`, `tests/unit/tools/test_scope.py`.
 
 ## Configuration
 
-Resolved by `SessionConfig` (`session.yaml`, strict `extra="forbid"`):
+Resolved by `SessionConfig` (`session.yaml`, strict `extra="forbid"` — the
+resolution chain and fail-fast behavior are enforced by
+`tests/unit/core/test_config.py`):
 
 | Key | Type / values | Default | Role |
 | --- | --- | --- | --- |

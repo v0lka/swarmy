@@ -13,22 +13,14 @@ Remote MCP servers configured in `session.yaml` join the **orchestrator** toolse
 
 ## Core Types
 
-```python
-MCP_SERVER_NAME_PREFIX: Final[str] = "mcp-"
-
-class MCPError(Exception):       # configured servers could not be listed
-    ...                          # (fail-fast at composition)
-
-class MCPTool(NamedTuple):       # one listed tool + its positional server name
-    server: str                  # "mcp-1", "mcp-2", …
-    tool: BaseTool
-
-def tool_callable(tool: BaseTool) -> Callable[..., Awaitable[object]]:
-    # the registry's callable view: keyword arguments only (positional args
-    # raise TypeError), ainvoke over the tool, the tool's result out.
-    # The graph binds the BaseTool itself, so name, description and the
-    # argument schema stay the server's.
-```
+`MCP_SERVER_NAME_PREFIX = "mcp-"`; `MCPError` (configured servers could
+not be listed — fail-fast at composition); `MCPTool(server, tool)`, the
+listed `BaseTool` plus its positional server name (`"mcp-1"`,
+`"mcp-2"`, …); `tool_callable(tool)` — the registry's callable view:
+keyword arguments only (positional args raise `TypeError`), `ainvoke`
+over the tool, the tool's result out. The graph binds the `BaseTool`
+itself, so name, description and the argument schema stay the server's —
+enforced by `tests/unit/core/test_mcp.py`.
 
 ## Flow
 
@@ -63,14 +55,16 @@ session.yaml mcp_servers: ["https://mcp.example.com/mcp", …]
                               keeps them, exactly like the initial assembly)
 ```
 
-At call time an MCP tool passes the orchestrator's middleware stack like every other tool: the guardrail pipeline evaluates its arguments (the 262 144-byte args scan cap and the layer rules apply; `destructive` risk class means every strictness profile gates the call with a HITL approval), and the projector sanitizes the result into the model context. langchain-mcp-adapters opens a fresh MCP session per tool call — the session owns no persistent connection, nothing to close at `Session.close`.
+Enforced end-to-end by `tests/unit/core/test_mcp.py` (transport/naming,
+fail-fast listing, clash, gating, resume/set_mode keeping the tools bound).
+At call time an MCP tool passes the orchestrator's middleware stack like every other tool: the guardrail pipeline evaluates its arguments (the 262 144-byte args scan cap and the layer rules apply; `destructive` risk class means every strictness profile gates the call with a HITL approval), and the projector sanitizes the result into the model context. langchain-mcp-adapters opens a fresh MCP session per tool call — the session owns no persistent connection, nothing to close at `Session.close` (adapter-internal behavior, kept as intent — not machine-checked).
 
 ## Invariants
 
 - Only remote `http(s)` MCP server URLs are configurable; stdio is not a transport this config can express (the operator's per-server trust decision is deliberate and explicit).
-- An unreachable or failing server is a fail-fast session start: every server is still attempted, and all failures land in one `MCPError`/`SessionError` report naming each server and URL.
+- An unreachable or failing server is a fail-fast session start: every server is still attempted, and all failures land in one `MCPError`/`SessionError` report naming each server and URL — enforced by `tests/unit/core/test_mcp.py`.
 - Every MCP tool is registered `risk_class=DESTRUCTIVE` — gated by every strictness profile (`paranoid`, `normal`, `yolo`): the operator approves every use of external code.
-- MCP tools are orchestrator-only: they never enter a subagent's toolset (subagents delegate nothing outward; the orchestrator is the only L0 graph they bind to).
+- MCP tools are orchestrator-only: they never enter a subagent's toolset (subagents delegate nothing outward; the orchestrator is the only L0 graph they bind to) — enforced by `test_mcp_tools_never_enter_a_subagent_toolset` (`tests/unit/core/test_mcp.py`).
 - MCP tools pass the guardrail pipeline and the projector like any other orchestrator tool — including the 256 KiB argument scan cap before any rule regex runs.
 - An MCP server reaches the network on its own: its calls bypass the platform HTTP client, the scope registry and the `ResourceLimiter` — by design, the operator's per-server trust decision, recorded in the snapshotted `session.yaml`.
 - Tool names are distinct by construction (`mcp-<n>_<tool>` positional prefix); a clash with a platform or module tool name fails the registry's duplicate check at start.

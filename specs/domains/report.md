@@ -14,34 +14,19 @@ The deterministic markdown session report: a read-only consumer of the session m
 
 ## Core Types
 
-```python
-DRAFT_MARK: Final[str] = "**DRAFT — requires pentester review before any use.**"
-SEVERITY_ORDER: Final[tuple[Severity, ...]] = (
-    Severity.CRITICAL, Severity.HIGH, Severity.MEDIUM, Severity.LOW, Severity.INFO,
-)
-_STATUS_RANK = {verified: 0, candidate: 1, rejected: 2}   # findings sort key part 1
-
-class FindingView(BaseModel):        # report row of one finding
-    finding_id, type, status, severity, cvss_vector, title, description,
-    reproduction: list[str], created_by,
-    endpoint_label: str | None,      # "METHOD path (host)" when endpoint_ref set
-    evidence: list[EvidenceRef]      # {evidence_id, kind, path} — session-relative
-
-class EndpointView(BaseModel):       # appendix table row
-    endpoint_id, method, path, host, research_status, out_of_scope,
-    parameters: str                  # "name(query), name(body)" — pipe-free
-
-class AttackTreeView(BaseModel):     # one connected component of the node graph
-    root_id: int
-    lines: list[str]                # text rendering (the fallback)
-    mermaid: list[str]              # the mermaid subset block
-
-class ReportData(BaseModel):         # everything the template renders
-    target_base_url, scope_entries: list[str], statistics: ReportStatistics,
-    findings: list[FindingView], endpoints: list[EndpointView],
-    trees: list[AttackTreeView],
-    findings_total, verified_total, endpoints_total, nodes_total: int
-```
+Constants and sort orders (pinned by `TestReportContent`,
+`tests/unit/report/test_generator.py`): `DRAFT_MARK` = "**DRAFT — requires
+pentester review before any use.**"; `SEVERITY_ORDER` = critical, high,
+medium, low, info; findings sort = status rank (verified, candidate,
+rejected) then severity then id. The view models (full fields in
+`src/swarmy/report/generator.py`): `FindingView` (one finding row;
+`endpoint_label` = `"METHOD path (host)"` when `endpoint_ref` set;
+`evidence` refs `{evidence_id, kind, path}` session-relative),
+`EndpointView` (appendix row; parameters rendered `"name(query),
+name(body)"` — pipe-free), `AttackTreeView` (one connected component of
+the node graph: `root_id`, text `lines`, the `mermaid` block),
+`ReportData` (everything the template renders: target, scope, statistics,
+findings, endpoints, trees, totals).
 
 `ReportStatistics` (defined in the memory leaf so neither core nor report imports the other): `events_total`, `events_by_type`, `period_start` / `period_end` (UTC ISO timestamps of the journal span; `"n/a"` when empty) — computed by the session wiring from the journal tail (10 000 rows), never by this package.
 
@@ -68,19 +53,24 @@ orchestrator calls generate_report()        # zero-argument platform tool
   └─ "report written to <path> (<n> bytes)"      # the tool's result text
 ```
 
+Enforced by `TestReportContent`, `TestReportEscaping`,
+`TestMermaidSubset` and `TestGenerateReportTool`
+(`tests/unit/report/test_generator.py`) plus the integration scenarios
+(`tests/integration/report/`).
+
 Report structure (the template's section order): header (Target, Scope allowlist, Period) → **Summary** (totals table: endpoints recorded, findings total/verified, attack-tree components, journal events + per-type counts) → **Findings** (one `### [SEVERITY] title (status)` block per finding, sorted as above, with metadata line, CVSS vector, endpoint, description, numbered reproduction steps, evidence links) → **Attack trees** (per component: the text chain, then the mermaid block) → **Appendix: researched endpoints** (the endpoint table).
 
 ## Invariants
 
-- Deterministic: no LLM, no network — the same memory state always renders the same markdown.
-- The first line of every generated report is the draft mark; the report is a verification aid, never a deliverable before pentester review.
+- Deterministic: no LLM, no network — the same memory state always renders the same markdown — enforced by `TestNoLlmNoNetwork`.
+- The first line of every generated report is the draft mark; the report is a verification aid, never a deliverable before pentester review — enforced by `TestReportContent`.
 - `swarmy.report` reads memory strictly read-only and never opens the journal — the statistics cross the boundary as the injected `ReportStatistics` value.
-- RD-7: `swarmy.core` never imports `swarmy.report` — the composition root (`cli.py`, L2) injects `make_generate_report_tool` through the `ReportToolFactory` protocol; a session built without the factory (tests, library use) simply has no `generate_report` tool.
-- `generate_report` declares no risk class: the registry's `passive` default applies — the tool is never HITL-gated under any profile.
-- Every target/LLM-derived string rendered into the report is `_report_safe`-escaped **in the view models** (the template interpolates only report-safe text plus structural tokens); evidence paths stay verbatim (session-generated, not target-derived).
-- `_report_safe` escaping: `&` `<` `>` become HTML entities; `|` `` ` `` `[` are backslash-escaped (table pipes, code spans, link brackets lose their markdown structure); a line starting with `#` or `!` gets a leading backslash (no headings/images can be forged).
-- The mermaid subset: `graph TD` only, double-quoted node labels, `-->` / `-->|label|` edges; node labels are sanitized to `[A-Za-z0-9 .,:;!?%&*+_/ -]` (no `<`/`>` — the raw-HTML vector in loose renderers), quotes become apostrophes, length capped at 120; a plain-text rendering of every tree precedes the mermaid block.
-- Findings order is total and stable: verification status rank, then severity (critical first), then id.
+- RD-7: `swarmy.core` never imports `swarmy.report` — the composition root (`cli.py`, L2) injects `make_generate_report_tool` through the `ReportToolFactory` protocol; a session built without the factory (tests, library use) simply has no `generate_report` tool — enforced by the import rules (`tests/unit/test_architecture.py`).
+- `generate_report` declares no risk class: the registry's `passive` default applies — the tool is never HITL-gated under any profile — enforced by `tests/unit/tools/test_registry.py` and `TestGenerateReportTool`.
+- Every target/LLM-derived string rendered into the report is `_report_safe`-escaped **in the view models** (the template interpolates only report-safe text plus structural tokens); evidence paths stay verbatim (session-generated, not target-derived) — enforced by `TestReportEscaping`.
+- `_report_safe` escaping: `&` `<` `>` become HTML entities; `|` `` ` `` `[` are backslash-escaped (table pipes, code spans, link brackets lose their markdown structure); a line starting with `#` or `!` gets a leading backslash (no headings/images can be forged) — enforced by `TestReportEscaping`.
+- The mermaid subset: `graph TD` only, double-quoted node labels, `-->` / `-->|label|` edges; node labels are sanitized to `[A-Za-z0-9 .,:;!?%&*+_/ -]` (no `<`/`>` — the raw-HTML vector in loose renderers), quotes become apostrophes, length capped at 120; a plain-text rendering of every tree precedes the mermaid block — enforced by `TestMermaidSubset`.
+- Findings order is total and stable: verification status rank, then severity (critical first), then id — enforced by `TestReportContent`.
 
 ## Configuration
 

@@ -24,15 +24,8 @@ report tool factory and owns every typed start failure.
 
 ## Core Types
 
-The argparse surface (exact flags):
-
-```python
-swarmy [session-config.yaml] [--agents-dir PATH]... [--profile paranoid|normal|yolo]
-       [--mode interactive|mission] [--model PROVIDER:MODEL] [--session-dir PATH]
-       [--goal-file PATH]
-swarmy --resume SESSION_DIR [--model PROVIDER:MODEL]
-swarmy --version
-```
+The argparse surface (exact flags — enforced by `tests/unit/test_cli.py`
+and `tests/unit/test_cli_full.py`):
 
 | Flag | Kind | Meaning |
 | --- | --- | --- |
@@ -46,23 +39,16 @@ swarmy --version
 | `--resume SESSION_DIR` | string | resume the folder created by an earlier run — rebuilt from its own `session.yaml` |
 | `--version` | `action="version"` | prints `swarmy <version>` and exits |
 
-The launch-path helpers and constants:
-
-```python
-DEFAULT_SESSION_DIR_NAME: str = "swarmy-session"
-GOAL_FILE_NAME: str = "goal.md"
-
-def default_session_dir(config_path: Path) -> Path:
-    """<config dir>/swarmy-session, absolute (D51 — never the cwd)."""
-
-def main(argv: list[str] | None = None) -> int: ...   # returns the exit code
-def _fail(problems: list[str]) -> int: ...            # "error: <problem>" xN on stderr, exit 2
-def _has_terminal() -> bool: ...                      # stdin.isatty() and stdout.isatty()
-```
-
-`_start_error_types()` — the closed set the launch paths render instead of
-a traceback: `SessionError`, `ModuleLoadError`, `SecretsConfigError`,
-`ToolRegistryError`, `DatabaseSchemaError`.
+Constants and helpers (full signatures in `src/swarmy/cli.py`):
+`DEFAULT_SESSION_DIR_NAME = "swarmy-session"` and
+`GOAL_FILE_NAME = "goal.md"`; `default_session_dir(config_path)` resolves
+`<config dir>/swarmy-session` absolute (D51 — never the cwd); `main(argv)`
+returns the exit code; `_fail(problems)` prints one `error: <problem>`
+stderr line per problem and returns 2; `_has_terminal()` = stdin and
+stdout both `isatty()`. `_start_error_types()` — the closed set the
+launch paths render instead of a traceback: `SessionError`,
+`ModuleLoadError`, `SecretsConfigError`, `ToolRegistryError`,
+`DatabaseSchemaError`.
 
 ## Flow
 
@@ -114,17 +100,20 @@ main(argv)
                  finally: session.close() · exit 0
 ```
 
-The `--goal-file` / `goal.md` text becomes the console's `opening_goal`:
-`SwarmyTui` journals it as the first `OperatorMessage` on mount, so the
-mission starts without typing. `--resume` never auto-starts (the goal of
-the earlier run is already in the journal). Without a goal file the
-console waits for the chat.
+The dispatch, exit codes, the D49 dialog branches, the goal-file rules and
+the typed start errors are enforced end-to-end by
+`tests/unit/test_cli_full.py`. The `--goal-file` / `goal.md` text becomes
+the console's `opening_goal`: `SwarmyTui` journals it as the first
+`OperatorMessage` on mount, so the mission starts without typing.
+`--resume` never auto-starts (the goal of the earlier run is already in
+the journal). Without a goal file the console waits for the chat.
 
 ## Invariants
 
 - The CLI is a thin wrapper: every domain decision belongs to the fail-fast
   core; a config problem never opens the UI (one aggregated report, exit 2,
-  the `_fail` style).
+  the `_fail` style) — enforced by `tests/unit/test_cli_full.py` and
+  `tests/unit/core/test_config.py`.
 - `_fail` reports each problem as one `error: <problem>` stderr line and
   returns 2 — the same shape the CLI's own usage errors and the typed start
   errors use.
@@ -143,22 +132,26 @@ console waits for the chat.
   its own file untouched.
 - The L0-touching imports (`core.session` → engine → deepagents/LangChain)
   are lazy, inside the launch paths: `main` with no arguments opens the
-  start screen without pulling the L0 stack into the process (pinned by a
-  guard test), and `--help`/`--version` never import it.
+  start screen without pulling the L0 stack into the process, and
+  `--help`/`--version` never import it — enforced by
+  `test_cli_help_and_bare_start_pull_no_textual_or_l0` and
+  `test_cli_does_not_import_l0_stack` (`tests/unit/test_cli.py`).
 - The existing-session dialog never deletes anything: "start anew" is a
   rename to a timestamped sibling; a failed rename is reported and nothing
   is opened (the fresh open never runs against the old database).
 - The console launch always releases the session: `session.close()` in a
   `finally` around `run_async()`.
+- The environment contributes nothing: no `swarmy` environment variables,
+  terminal presence probed via the TTY — enforced by
+  `test_no_source_reads_environment_variables`
+  (`tests/unit/test_architecture.py`).
 
 ## Configuration
 
 The CLI has no configuration of its own — it is flags plus the
 [session config document](configuration.md). The resolution order it
 applies is CLI flags → file → code defaults (an unpassed flag, value
-`None`, never shadows the file). The environment contributes nothing:
-there are no `swarmy` environment variables (terminal presence is probed
-via the TTY, not configured).
+`None`, never shadows the file).
 
 ## Extension Points
 

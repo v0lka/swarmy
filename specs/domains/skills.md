@@ -14,32 +14,24 @@ The two agentskills.io skills containers of the platform: the orchestrator-level
 
 ## Core Types
 
-```python
-class SkillFrontmatter(BaseModel):          # the SKILL.md frontmatter
-    model_config = ConfigDict(extra="ignore", frozen=True)
-    name: str          # 1..64 chars, must equal the directory name
-    description: str   # 1..1024 chars
-    license: str | None = None
-    compatibility: str | None = None        # ≤ 500 chars
-    metadata: dict[str, str] | None = None
-
-class SkillsError(Exception):               # the aggregated fail-fast report
-    problems: tuple[str, ...]               # "orchestrator skills loading
-                                            #  failed, N problem(s): …"
-
-class ReadOnlySkillsBackend(FilesystemBackend):
-    # FilesystemBackend(root_dir=…, virtual_mode=True) with every mutation
-    # refused: write / edit / delete / upload_files return error results
-    # ("read-only skills route: the orchestrator skills container is
-    #  operator-vetted and cannot be modified by the agent ({path})").
-
-class OrchestratorSkills:                   # the validated container bundle
-    root: Path                              # the on-disk container
-    names: tuple[str, ...]                  # validated skill dir names (sorted)
-    sources: list[str]                      # ["/skills/"] — the L0 skills list
-```
-
-Constants: `SKILLS_ROUTE = "/skills/"`, `MODULE_SKILLS_ROUTE_PREFIX = "/module-skills/"` (module route: `/module-skills/<name>/`), `MAX_SKILL_NAME_LENGTH = 64`, `MAX_SKILL_DESCRIPTION_LENGTH = 1024`, `MAX_SKILL_COMPATIBILITY_LENGTH = 500`. Both readers (swarmy and L0) share the pinned frontmatter pattern — a `---` block at the first line.
+`SkillFrontmatter` (`extra="ignore"`, frozen): `name` (1..64 chars, must
+equal the directory name), `description` (1..1024), `license?`,
+`compatibility?` (≤ 500 chars), `metadata?`. `SkillsError` — the
+aggregated fail-fast report (`problems: tuple[str, ...]`, "orchestrator
+skills loading failed, N problem(s): …"). `ReadOnlySkillsBackend` —
+`FilesystemBackend(root_dir=…, virtual_mode=True)` with every mutation
+refused (write/edit/delete/`upload_files` return error results: "read-only
+skills route: …"). `OrchestratorSkills` — the validated container bundle:
+`root`, `names` (sorted skill dir names), `sources` (`["/skills/"]`, the
+L0 skills list). Constants: `SKILLS_ROUTE = "/skills/"`,
+`MODULE_SKILLS_ROUTE_PREFIX = "/module-skills/"` (module route:
+`/module-skills/<name>/`), `MAX_SKILL_NAME_LENGTH = 64`,
+`MAX_SKILL_DESCRIPTION_LENGTH = 1024`,
+`MAX_SKILL_COMPATIBILITY_LENGTH = 500`. Both readers (swarmy and L0) share
+the pinned frontmatter pattern — a `---` block at the first line. Enforced
+by `TestLoadOrchestratorSkills`, `TestSkillsError`,
+`TestReadOnlyBackend` and `TestBuiltinSkillsRoot`
+(`tests/unit/core/test_skills.py`).
 
 ## Flow
 
@@ -76,18 +68,23 @@ session start
        the same composite, which is what makes the module routes resolvable
 ```
 
-At runtime the orchestrator's first step re-lists the container (`reload_skills` when skills are wired): a resumed thread keeps the skill index checkpointed by the previous run, so skills added in between would otherwise stay invisible. L0 progressive disclosure (metadata → instructions → resources) is used as documented: `mode: fork` subagents inherit the orchestrator's skills, `isolated` ones keep only their module skills.
+Enforced by `TestLoadOrchestratorSkills`, `TestModuleSkillsRoutes`
+(`tests/unit/core/test_skills.py`), the module loader route/fork tests
+(`tests/unit/modules/test_loader.py`) and the skills mounting tests in
+`tests/unit/core/test_session.py`.
+
+At runtime the orchestrator's first step re-lists the container (`reload_skills` when skills are wired): a resumed thread keeps the skill index checkpointed by the previous run, so skills added in between would otherwise stay invisible. L0 progressive disclosure (metadata → instructions → resources) is used as documented: `mode: fork` subagents inherit the orchestrator's skills, `isolated` ones keep only their module skills (upstream L0 behavior — kept as intent).
 
 ## Invariants
 
-- Fail-fast before the first LLM call: every problem of the whole orchestrator container is collected into one `SkillsError`; L0's own warn-and-skip behaviour never runs (swarmy aborts first).
-- Skill `name` must be a lowercase-alphanumeric/hyphen string that equals the directory name; `description` ≤ 1024 chars — L0 would truncate or skip silently, here both are problems.
-- Both skills surfaces are **read-only routes**: `ReadOnlySkillsBackend` refuses write/edit/delete/upload — a prompt-injected orchestrator cannot rewrite the vetted instructions it loads at every session start.
+- Fail-fast before the first LLM call: every problem of the whole orchestrator container is collected into one `SkillsError`; L0's own warn-and-skip behaviour never runs (swarmy aborts first) — enforced by `TestSkillsError`.
+- Skill `name` must be a lowercase-alphanumeric/hyphen string that equals the directory name; `description` ≤ 1024 chars — L0 would truncate or skip silently, here both are problems — enforced by `TestLoadOrchestratorSkills`.
+- Both skills surfaces are **read-only routes**: `ReadOnlySkillsBackend` refuses write/edit/delete/upload — a prompt-injected orchestrator cannot rewrite the vetted instructions it loads at every session start — enforced by `TestReadOnlyBackend`.
 - The default L0 `StateBackend` cannot read disk paths, so skills directories never reach L0 as disk paths — only the virtual `/skills/` and `/module-skills/<name>/` routes through the composite.
-- `/module-skills/<name>/` is a separate namespace from `/skills/`: a skill named like a module can never shadow the module route.
-- Every `skills/**/*.py` script (both containers) passes the same forbidden-import / raw-egress static scan as module tools; non-Python scripts are outside the AST scan's reach — operator vetting covers them.
+- `/module-skills/<name>/` is a separate namespace from `/skills/`: a skill named like a module can never shadow the module route — enforced by `TestModuleSkillsRoutes`.
+- Every `skills/**/*.py` script (both containers) passes the same forbidden-import / raw-egress static scan as module tools; non-Python scripts are outside the AST scan's reach — operator vetting covers them — enforced by the loader's script-scan tests (`tests/unit/modules/test_loader.py`).
 - A `mode: fork` module cannot carry `skills/` (loader fail-fast); the orchestrator container has no config key — every skill found is loaded automatically.
-- Skill directories (and the `SKILL.md` itself) must not be symlinks.
+- Skill directories (and the `SKILL.md` itself) must not be symlinks — enforced by `TestLoadOrchestratorSkills`.
 
 ## Configuration
 

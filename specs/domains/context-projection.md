@@ -26,40 +26,19 @@ DEFAULT_BUDGETS = {
     "race_result_bytes": 72_000,
 }
 
-def mask_reference(name: str) -> str:      # "<masked:secret-name>"
-def truncation_marker(dropped: int) -> str:  # "[truncated N bytes]"
-
 UNTRUSTED_BEGIN = "[untrusted-target-content begin]"
 UNTRUSTED_END   = "[untrusted-target-content end]"
 ```
 
-```python
-class ContextProjector:
-    def __init__(
-        self,
-        config: ProjectorConfig | None = None,
-        *,
-        budgets: Mapping[str, int] | None = None,
-        secrets: Mapping[str, str] | None = None,        # literal values, longest-first
-        secret_patterns: Mapping[str, str] | None = None, # regex sources, fail-fast
-        mark_untrusted: bool = True,
-    ) -> None: ...
+`DEFAULT_BUDGETS` is pinned by `test_default_budgets_match_arch_12_1` and the marker strings by `test_marker_formats_are_verbatim` (`tests/unit/tools/test_projector.py`). `ContextProjector(config?|*, budgets?, secrets? (literal values, longest-first), secret_patterns? (regex sources, fail-fast), mark_untrusted=True)` exposes `project(text, *, tool_class?, mark_untrusted?, defuse_markers=True)` (full signatures in `src/swarmy/tools/projector.py`).
 
-    def project(
-        self,
-        text: str,
-        *,
-        tool_class: str | None = None,
-        mark_untrusted: bool | None = None,
-        defuse_markers: bool = True,
-    ) -> str: ...
-```
-
-`ProjectorMiddleware(AgentMiddleware)` — the L0 application point: `awrap_tool_call`/`wrap_tool_call` rewrites every executed tool result's `ToolMessage` content (or the `ToolMessage`s carried in a state `Command`) through the projector before it reaches a model. `DEFAULT_TOOL_CLASSES = {"memory_search": "memory_result", "memory_get": "memory_result"}`; constructor `tool_classes` entries extend it; unknown tools fall to the default budget.
+`ProjectorMiddleware(AgentMiddleware)` — the L0 application point: `awrap_tool_call`/`wrap_tool_call` rewrites every executed tool result's `ToolMessage` content (or the `ToolMessage`s carried in a state `Command`) through the projector before it reaches a model. `DEFAULT_TOOL_CLASSES = {"memory_search": "memory_result", "memory_get": "memory_result"}`; constructor `tool_classes` entries extend it; unknown tools fall to the default budget (`test_step1_unknown_tool_class_uses_conservative_default`).
 
 ## Flow
 
-`project()` runs the four arch §6.8 steps in the **canonical order**:
+`project()` runs the four arch §6.8 steps in the **canonical order** —
+enforced by `test_order_full_chain_composes_in_canonical_order` and
+`test_order_masking_runs_before_budget` (`tests/unit/tools/test_projector.py`):
 
 ```
 project(text, tool_class=...)
@@ -86,12 +65,13 @@ project(text, tool_class=...)
 
 The two ordering rules that matter:
 
-- **Masking before budget (D23)** — a secret straddling the truncation boundary can never keep an unmasked prefix in the model context; the budget counts masked-text bytes.
-- **Defusing inside the wrapper (D24)** — target text can neither close its own untrusted block nor fabricate a quoted one; the platform's own markers stay verbatim.
+- **Masking before budget (D23)** — a secret straddling the truncation boundary can never keep an unmasked prefix in the model context; the budget counts masked-text bytes (`test_step2_no_secret_fragments_when_budget_cuts_mid_secret`).
+- **Defusing inside the wrapper (D24)** — target text can neither close its own untrusted block nor fabricate a quoted one; the platform's own markers stay verbatim (`test_step3_in_content_end_marker_is_defused`, `test_step3_multiple_spoof_attempts_are_counted`).
 
 The trusted operator stream (D25): operator-authored text (`deliver_operator_message`, orchestrator notifications, queued operator messages in the runtime) is projected with `mark_untrusted=False` — masking, budget and normalization still run, but the §6.8 wrapper stays off. The wrapper separates the platform's voice from target content; wrapping the operator's own instructions as "untrusted target content" would mislabel them and double the markers when the TUI re-projects the journal digest.
 
-`ProjectorMiddleware` application points:
+`ProjectorMiddleware` application points (enforced by
+`tests/unit/tools/test_projector_middleware.py`):
 
 - every executed tool result passes through it (post-tool-call hook on the orchestrator and every subagent);
 - the deny path is **not** covered here — a deny short-circuits the handler, so `GuardrailMiddleware` projects the feedback text itself (see [guardrails/README.md](guardrails/README.md));
@@ -100,14 +80,14 @@ The trusted operator stream (D25): operator-authored text (`deliver_operator_mes
 
 ## Invariants
 
-- Everything entering any LLM context passes through `ContextProjector`; session files and memory stay raw.
-- The four steps run in the canonical order — masking before budget, marking before normalization.
-- A budget is always applied: a tool class without an entry falls back to `default_budget_bytes` (fail-safe against oversized tool output flooding the model context).
-- In-content occurrences of the untrusted markers are always defused on model-bound streams (the display layer is the only consumer passing `defuse_markers=False` so genuine markers survive for rendering).
-- The middleware is fail-closed: a projector failure replaces the result with safe feedback, never the raw output.
-- The projector module imports nothing from `swarmy` — secret rules are injected at construction (arch §2.5 boundary).
-- Invalid `secret_patterns` regexes raise at construction — fail-fast at session start, never mid-session.
-- Digests journaled by guardrails (`tool_args_digest`) and the HTTP client (`masked_args_digest`) are §6.8 projections — no verbatim operator secret reaches the journal.
+- Everything entering any LLM context passes through `ContextProjector`; session files and memory stay raw (D21).
+- The four steps run in the canonical order — masking before budget, marking before normalization — enforced by the `test_order_*` tests (`tests/unit/tools/test_projector.py`).
+- A budget is always applied: a tool class without an entry falls back to `default_budget_bytes` (fail-safe against oversized tool output flooding the model context) — `test_step1_unknown_tool_class_uses_conservative_default` / `test_budget_for_resolves_keys_and_default`.
+- In-content occurrences of the untrusted markers are always defused on model-bound streams (the display layer is the only consumer passing `defuse_markers=False` so genuine markers survive for rendering) — `test_step3_defusing_can_be_disabled_for_the_display_layer`.
+- The middleware is fail-closed: a projector failure replaces the result with safe feedback, never the raw output — `tests/unit/tools/test_projector_middleware.py`.
+- The projector module imports nothing from `swarmy` — secret rules are injected at construction (arch §2.5 boundary) — enforced by `test_projector_module_imports_nothing_from_swarmy` (`tests/unit/test_architecture.py`).
+- Invalid `secret_patterns` regexes raise at construction — fail-fast at session start, never mid-session — `test_step2_invalid_secret_rules_fail_fast`.
+- Digests journaled by guardrails (`tool_args_digest`) and the HTTP client (`masked_args_digest`) are §6.8 projections — no verbatim operator secret reaches the journal — enforced by `tests/unit/guardrails/` and `tests/unit/tools/http/test_client.py`.
 
 ## Configuration
 

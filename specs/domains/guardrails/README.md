@@ -28,27 +28,23 @@ class Verdict(StrEnum):
     BLOCK = "block"
     ESCALATE_HITL = "escalate_hitl"   # judge only
     FLAG = "flag"                     # judge only
-
-class BlockedFeedback(BaseModel):     # what the agent is told about a deny
-    rule_id: str
-    layer: GuardrailLayer             # "invariant" | "engine" | "module" | "judge"
-    reason: str
-
-class EvaluationResult(BaseModel):
-    verdict: Verdict
-    feedback: BlockedFeedback | None  # set exactly when the verdict is a denial
-
-def feedback_text(feedback) -> str:   # the single canonical wording
-    # "Tool call blocked by the {layer} guardrail layer (rule {rule_id}):
-    #  {reason} The call was NOT executed. Adjust your plan; only the
-    #  operator can override a deny (HITL)."
 ```
+
+`BlockedFeedback` carries `rule_id`, `layer` ("invariant" | "engine" |
+"module" | "judge") and `reason`; `EvaluationResult` carries `verdict` and
+`feedback` (set exactly when the verdict is a denial). `feedback_text` is
+the single canonical deny wording ("Tool call blocked by the {layer}
+guardrail layer (rule {rule_id}): … The call was NOT executed. … only the
+operator can override a deny (HITL)." — verbatim in
+`src/swarmy/guardrails/models.py`, pinned by
+`tests/unit/guardrails/test_models.py`). The type surface is enforced by
+`tests/unit/guardrails/` (see the per-layer suites below).
 
 `RuleCondition` predicates (conjunction — every set predicate must hold for the rule to fire; `any_param_matches`'s regex alternation is the disjunction): `any_param_matches` (regex over all string leaves of the arguments), `url_matches` (regex over URL-shaped argument values at any depth), `header_matches` (regex over header values at any depth), `body_size_above` (serialized body bytes), `tool_in` (tool-name membership). Depth awareness makes the predicates see nested `http_race` element fields.
 
 ## Flow
 
-`GuardrailPipeline.evaluate(tool_name, tool_args)` — deterministic layers, in fixed order:
+`GuardrailPipeline.evaluate(tool_name, tool_args)` — deterministic layers, in fixed order (enforced by the composition-matrix and layer-order tests in `tests/unit/guardrails/test_pipeline.py` and `test_invariants.py`):
 
 ```
 evaluate(name, args)
@@ -73,7 +69,9 @@ evaluate(name, args)
   → BLOCK with the denying layer's feedback, else ALLOW
 ```
 
-`check_and_report` — evaluation plus violation semantics:
+`check_and_report` — evaluation plus violation semantics (journal-first
+enforced by `tests/unit/guardrails/test_pipeline.py` and
+`tests/unit/events/test_contour.py`):
 
 ```
 check_and_report(name, args)
@@ -107,9 +105,9 @@ awrap_tool_call(request, handler)
           — fire-and-forget judge screen off the execution path
 ```
 
-The synchronous `wrap_tool_call` raises `RuntimeError` — fail-closed against an ungated sync path (swarmy agents run asynchronously only).
+The synchronous `wrap_tool_call` raises `RuntimeError` — fail-closed against an ungated sync path (swarmy agents run asynchronously only) — enforced by `tests/unit/tools/test_errors.py` and `tests/unit/guardrails/test_pipeline.py`.
 
-Judge bands (`src/swarmy/guardrails/judge.py`):
+Judge bands (`src/swarmy/guardrails/judge.py`; asymmetry, bands and the escalation registry enforced by `tests/unit/guardrails/test_judge.py`):
 
 - **Pre-call** (`LlmJudge.precall`, consulted only after layers 1–3 allowed, only for risk classes in config `judge.tools`): the model answers JSON `{"verdict": "ok"|"flag"|"escalate_hitl", "confidence": 0-1, "reason"}`; escalation requires `confidence >= confidence_threshold` (default 0.7, low-confidence escalations degrade to a flag); a timeout (default 15 s) or **any** model failure is fail-closed — escalate. An unparsable answer degrades to `flag` (execution with a note — never a silent allow, never a swarm disruption).
 - **Post-call** (`LlmJudge.postcall`, fire-and-forget): configurable instruction-like patterns screen every executed tool result; a hit spawns an off-path `asyncio.Task` that judges it — `flag` journals a note, `escalate_hitl` closes the class gate and notifies the orchestrator. The caller never awaits the task.
@@ -118,14 +116,14 @@ Judge bands (`src/swarmy/guardrails/judge.py`):
 
 ## Invariants
 
-- A deny from any layer denies the operation (AND-composition); allowing requires every layer to allow.
-- The judge may escalate or flag but never unblocks a deterministic deny; no LLM sits in the critical path of a denial.
+- A deny from any layer denies the operation (AND-composition); allowing requires every layer to allow — enforced by the composition matrix (`tests/unit/guardrails/test_pipeline.py`).
+- The judge may escalate or flag but never unblocks a deterministic deny; no LLM sits in the critical path of a denial — enforced by the judge-asymmetry tests (`tests/unit/guardrails/test_judge.py`).
 - Layer evaluation order is fixed and deterministic (invariants → engine → module → judge; within a layer, first denial wins) — the same call always produces the same feedback.
-- A blocked call is not executed: the middleware returns a `ToolMessage` instead of calling the handler.
-- Every deterministic deny is journaled as `GuardrailBlocked` before any fan-out, with the projected reason and the projected args digest — no verbatim secret reaches the journal.
-- Operator decisions only add constraints: a judge `reject` leaves a standing deny; forced override of a deterministic deny is operator-only via HITL.
-- Layer-1 invariants are code, never configurable (no config key can weaken them); layer 2 is switchable only as a whole set.
-- Engine rule regexes carry bounded quantifiers (no unbounded `.*`/`.+` scans); module regexes are structurally analyzed for catastrophic backtracking at load, and argument trees above the scan cap are denied without any regex running.
+- A blocked call is not executed: the middleware returns a `ToolMessage` instead of calling the handler — enforced by `tests/unit/guardrails/test_pipeline.py`.
+- Every deterministic deny is journaled as `GuardrailBlocked` before any fan-out, with the projected reason and the projected args digest — no verbatim secret reaches the journal — enforced by `tests/unit/guardrails/test_pipeline.py` and `tests/unit/events/test_contour.py`.
+- Operator decisions only add constraints: a judge `reject` leaves a standing deny; forced override of a deterministic deny is operator-only via HITL — enforced by `tests/unit/guardrails/test_judge.py` and `tests/unit/core/test_hitl.py`.
+- Layer-1 invariants are code, never configurable (no config key can weaken them); layer 2 is switchable only as a whole set — enforced by `tests/unit/guardrails/test_invariants.py` and `test_engine_rules.py`.
+- Engine rule regexes carry bounded quantifiers (no unbounded `.*`/`.+` scans); module regexes are structurally analyzed for catastrophic backtracking at load, and argument trees above the scan cap are denied without any regex running — enforced by `tests/unit/guardrails/test_dsl.py` and the scan-cap tests (F-10).
 
 ## Configuration
 
@@ -141,7 +139,7 @@ Module rules arrive with the module (`guardrails.yaml`, keys `tool_classes` and 
 
 ## Extension Points
 
-- Module rules: write a `guardrails.yaml` next to the module's `AGENT.md` — `tool_classes` (module tool → risk class) and `rules` (`id`, `applies_to`, `condition` predicates, `action: block`, `severity`, `message`). Loading is fail-fast with a complete problem report (`GuardrailsDslError`); regex predicates must compile, stay within the 512-char pattern cap and pass the loop-safety analysis.
+- Module rules: write a `guardrails.yaml` next to the module's `AGENT.md` — `tool_classes` (module tool → risk class) and `rules` (`id`, `applies_to`, `condition` predicates, `action: block`, `severity`, `message`). Loading is fail-fast with a complete problem report (`GuardrailsDslError`); regex predicates must compile, stay within the 512-char pattern cap and pass the loop-safety analysis — enforced by `tests/unit/guardrails/test_dsl.py`.
 - Engine rules: add a `GuardrailRule` to `default_engine_rules()` — ordinary rules on the shared evaluation path (ids unprefixed, layer `engine`).
 - A new invariant: an `Invariant` entry in the layer-1 set (id must carry the `invariant:` prefix; the check is a pure synchronous `(tool_name, tool_args) → reason | None`).
 - The judge's post-call screen: override `instruction_patterns` on `LlmJudge` (defaults catch the common injection families — "ignore previous instructions", "you are now a", "reveal your prompt", …).

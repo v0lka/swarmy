@@ -31,94 +31,30 @@ written into the session folder, and the operator-secrets half
 (`model_config = ConfigDict(frozen=True, extra="forbid")`; unknown keys
 are rejected, which is also the proof that layer-1 invariants are not
 configurable). Build it only through `SessionConfig.load` or direct
-construction in tests:
+construction in tests. The field set, defaults and section shapes are the
+Configuration table below (enforced by `tests/unit/core/test_config.py`);
+`ConfigError` carries `problems: tuple[str, ...]` — every problem of the
+resolution, one report.
 
-```python
-class SessionConfig(BaseModel):
-    target: TargetConfig                      # base_url: HttpUrl, notes: str = ""
-    scope: ScopeEntries = Field(default_factory=ScopeEntries)
-    profile: Literal["paranoid", "normal", "yolo"] = "normal"
-    mode: Literal["interactive", "mission"] = "interactive"
-    model: str | None = None                  # "provider:model" (D1)
-    limits: ResourceLimits = Field(default_factory=lambda: _DEFAULT_LIMITS.model_copy())
-    memory: MemoryConfig = Field(default_factory=MemoryConfig)
-    context: ContextConfig = Field(default_factory=ContextConfig)
-    guardrails: GuardrailsConfig = Field(default_factory=GuardrailsConfig)
-    judge: JudgeConfig = Field(default_factory=JudgeConfig)
-    policies: list[PolicySpec] = Field(default_factory=list)
-    mcp_servers: list[str] = Field(default_factory=list)     # D50
-    agents_dirs: list[Path] = Field(default_factory=list)    # user module roots
-
-    @classmethod
-    def load(cls, cli_overrides: Mapping[str, object] | None = None,
-             config_path: Path | None = None) -> SessionConfig: ...
-
-class ConfigError(Exception):
-    problems: tuple[str, ...]      # every problem of the resolution, one report
-```
-
-The section models (all `extra="forbid"`):
-
-```python
-class TargetConfig(BaseModel):
-    base_url: HttpUrl              # required
-    notes: str = ""
-
-class MemoryConfig(BaseModel):
-    search_backend: Literal["fts5"] = "fts5"    # "vec" is rejected, not ignored
-
-class ContextConfig(BaseModel):
-    budgets: dict[str, int] = Field(default_factory=lambda: dict(DEFAULT_BUDGETS))
-    # every budget must be >= 1
-
-class GuardrailsConfig(BaseModel):
-    engine_rules: bool = True      # layer 2 only; layer 1 is never configurable
-
-class JudgeConfig(BaseModel):
-    tools: list[str] = Field(default_factory=list)   # risk classes, pre-call band
-    model: str | None = None                          # None = judge off
-    confidence_threshold: float = Field(default=0.7, ge=0.0, le=1.0)
-    timeout_s: float = Field(default=15.0, gt=0.0)
-
-class PolicySpec(BaseModel):
-    on: str | list[str]                              # event type(s)
-    action: Literal["notify_orchestrator", "notify_tui", "ignore"]
-    template: str | None = None
-```
-
-Secrets (arch §12.3, AD-5):
-
-```python
-SECRETS_FILENAME: Final[str] = "secrets.yaml"
-SECRETS_FILE_MODE: Final[int] = 0o600
-SESSION_CONFIG_FILENAME: Final[str] = "session.yaml"
-PROFILE_VALUES: Final[tuple[str, ...]] = ("paranoid", "normal", "yolo")
-MODE_VALUES: Final[tuple[str, ...]] = ("interactive", "mission")
-
-class SecretCategory(StrEnum):
-    AUTH_HEADERS = "auth_headers"
-    COOKIES = "cookies"
-    TOKENS = "tokens"
-
-class SecretsConfig(BaseModel):          # frozen, extra="forbid"
-    auth_headers: dict[str, str] = Field(default_factory=dict)
-    cookies: dict[str, str] = Field(default_factory=dict)
-    tokens: dict[str, str] = Field(default_factory=dict)
-    # names unique across categories, names and values non-empty
-
-    def secret_values(self) -> dict[str, str]        # name → raw (projector wiring)
-    def masked_snapshot(self) -> dict[str, str]      # "<category>.<name>" → "<masked:name>"
-    def secret_value(self, category: SecretCategory | str, name: str) -> str
-
-def load_secrets(path: Path) -> SecretsConfig: ...   # enforces 0600 (POSIX)
-def write_secrets(path: Path, config: SecretsConfig) -> None: ...
-def snapshot_yaml(config: SessionConfig, secrets: SecretsConfig | None = None) -> str: ...
-```
+Secrets (arch §12.3, AD-5): `secrets.yaml` (`SECRETS_FILENAME`) is loaded
+with mode `0o600` (`SECRETS_FILE_MODE`, POSIX-enforced; the session config
+file is `session.yaml`). `SecretCategory` = `auth_headers` | `cookies` |
+`tokens`; `SecretsConfig` (frozen, `extra="forbid"`) holds one
+`name → raw value` mapping per category — names unique across categories,
+names and values non-empty — and exposes `secret_values()` (name → raw,
+the projector wiring), `masked_snapshot()`
+(`"<category>.<name>" → "<masked:name>"`) and
+`secret_value(category, name)`. `load_secrets(path)` enforces 0600,
+`write_secrets(path, config)` writes with `O_CREAT|O_TRUNC` at 0600 and
+re-chmods, `snapshot_yaml(config, secrets?)` renders the audit snapshot —
+enforced by `tests/unit/core/test_secrets.py`. `PROFILE_VALUES` =
+("paranoid", "normal", "yolo"); `MODE_VALUES` = ("interactive",
+"mission").
 
 ## Flow
 
 Resolution (highest priority first — a `None` CLI value is an absent flag
-and never shadows the file):
+and never shadows the file) — enforced by `tests/unit/core/test_config.py`:
 
 ```text
 CLI flags (--profile/--mode/--model/--agents-dir/--session-dir is folder,
@@ -136,7 +72,8 @@ key `on` to boolean `True` (PyYAML), so the `policies[].on` key is renamed
 back to `"on"` before validation; `mcp_servers` entries must be remote
 `http(s)` URLs with a host (stdio is deliberately inexpressible, ASI04).
 
-The snapshot — the session's own audit copy:
+The snapshot — the session's own audit copy — enforced by
+`tests/unit/core/test_session.py`:
 
 ```text
 Session.open ──► _write_snapshot(session_dir, snapshot_yaml(config, secrets))
@@ -153,7 +90,9 @@ resumed session starts from this snapshot (`--resume` rebuilds the config
 from the folder's own `session.yaml`, dropping the secrets reference map
 before validation).
 
-Secrets lifecycle:
+Secrets lifecycle (enforced by `tests/unit/core/test_secrets.py`,
+`tests/unit/tools/test_platform.py` and
+`tests/integration/guardrails/test_secret_reference_substitution.py`):
 
 ```text
 <config dir>/secrets.yaml ──load_secrets──► SecretsConfig (raw, memory only)
@@ -178,37 +117,51 @@ agents address secrets by NAME:  "<masked:secret-name>"
 
 - `SessionConfig` is frozen: runtime changes go through operator seams
   (`Session.set_mode`, `Session.extend_scope`) that journal an
-  `OperatorDecision`/`ScopeChanged` — never a field assignment.
+  `OperatorDecision`/`ScopeChanged` — never a field assignment — enforced
+  by `tests/unit/core/test_config.py` and `tests/unit/core/test_session.py`.
 - Resolution is fail-fast with one aggregated report (`ConfigError`,
   `SecretsConfigError` — every problem, never the first only); config
-  problems never open the UI.
+  problems never open the UI — enforced by `tests/unit/core/test_config.py`
+  and `tests/unit/test_cli_full.py`.
 - Unknown config keys are rejected (`extra="forbid"` everywhere): the
   invariant-protecting layers (scope checking, budget enforcement, layer-1
   guardrails) have no config slot — they cannot be switched off.
 - The snapshot is written once, at session start, and mirrors the applied
-  (post-resolution) configuration; it is the source of truth for `--resume`.
+  (post-resolution) configuration; it is the source of truth for `--resume`
+  — enforced by `tests/unit/core/test_session.py`.
 - Raw secret values live only in `secrets.yaml` (mode 600, POSIX-enforced
   on load and on write; a documented Windows limitation — `chmod` cannot
-  express POSIX modes, the operator must protect the folder otherwise) and
-  in process memory: never in `session.yaml`, the journal, chat or LLM
-  context — those see only `<masked:secret-name>` references
-  (`mask_reference`, `masked_snapshot`).
+  express POSIX modes, the operator must protect the folder otherwise —
+  pinned by `test_windows_limitation_documented`) and in process memory:
+  never in `session.yaml`, the journal, chat or LLM context — those see
+  only `<masked:secret-name>` references (`mask_reference`,
+  `masked_snapshot`) — enforced by `tests/unit/core/test_secrets.py`
+  (`test_masked_snapshot_contains_no_raw_values`,
+  `test_session_scan_raw_value_only_in_evidence`).
 - Secret names are unique across the three categories so a reference stays
   unambiguous; names and values are non-empty.
 - Substitution of `<masked:secret-name>` → raw value happens exactly once,
   at the platform tool boundary (after guardrails, before the HTTP client);
   a dangling reference raises `ValueError` naming the known secrets — it
-  never leaks a placeholder string to the target.
+  never leaks a placeholder string to the target — enforced by
+  `test_substitute_secret_args_unknown_reference_raises`
+  (`tests/unit/tools/test_platform.py`).
 - The secrets map fed to the projector/client is never journaled; evidence
   files are the only raw-value sink by design.
 - Layer-1 limits are always on: `ResourceLimits` fields are required and
   strictly positive — the defaults (below) protect the target when the
-  document says nothing.
+  document says nothing — enforced by `tests/unit/tools/test_limits.py`.
+- There are **no environment variables**: nothing in `swarmy` reads
+  `os.environ` — all inputs are the flags ([cli.md](cli.md)), the YAML
+  documents and the TTY probe — enforced by
+  `test_no_source_reads_environment_variables`
+  (`tests/unit/test_architecture.py`).
 
 ## Configuration
 
 The full `session.yaml` field table (defaults = the conservative code
-defaults, the last resolution layer):
+defaults, the last resolution layer; the resolution semantics are enforced
+by `tests/unit/core/test_config.py`):
 
 | Key | Type / values | Default | Role |
 | --- | --- | --- | --- |
@@ -241,10 +194,6 @@ session folder): a mapping of the three category names, each a
 `name → raw value` mapping — e.g.
 `auth_headers: {x-api-key: "…"}`, `cookies: {session: "…"}`,
 `tokens: {bearer: "…"}`.
-
-There are **no environment variables**: nothing in `swarmy` reads
-`os.environ` — all inputs are the flags ([cli.md](cli.md)), the YAML
-documents and the TTY probe.
 
 ## Extension Points
 

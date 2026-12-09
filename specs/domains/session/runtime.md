@@ -24,28 +24,17 @@ and the nudge ledger.
 
 ### Single-writer execution (AD-8)
 
-```python
-class OrchestratorRuntime:
-    def __init__(
-        self,
-        *,
-        graph: CompiledStateGraph,
-        emit: PlatformEmit,
-        policies: Sequence[ResolvedPolicy],
-        projector: ContextProjector,
-        approvals: ApprovalQueue,
-        thread_id: str = "orchestrator",
-        notify_tui_sink: Callable[[EventEnvelope, ResolvedPolicy], None] | None = None,
-        reload_skills: bool = False,
-        delegations: DelegationRegistry | None = None,
-    ) -> None: ...
-```
+`OrchestratorRuntime.__init__` takes, all keyword-only: `graph`, `emit`,
+`policies`, `projector`, `approvals`, `thread_id` (default
+`"orchestrator"`), `notify_tui_sink?`, `reload_skills` (default `False`),
+`delegations?` (full signature in `src/swarmy/core/runtime.py`).
 
 `_graph_lock` (an `asyncio.Lock`) serializes every `ainvoke`/`astream` —
 at most one active call against the thread's checkpointed state at any
 moment (`active_calls` exposes the count, `max_observed_calls` the
-high-water mark; parallelism comes from subagents inside one graph step).
-The three contours meet in `run_step`:
+high-water mark; parallelism comes from subagents inside one graph step) —
+enforced by `TestSingleWriter` (`tests/unit/core/test_runtime.py`). The
+three contours meet in `run_step`:
 
 ```text
 run_step(user_text=None)
@@ -65,18 +54,14 @@ run_step(user_text=None)
 ```
 
 Queue entries always wait for the next step boundary — a bus handler never
-re-enters the graph.
+re-enters the graph. Projection of injected/operator text is enforced by
+`TestRunStepProjection` and `TestOperatorMessageProjection`.
 
 ### Policies and notification injection
 
-```python
-class ResolvedPolicy(NamedTuple):
-    on: frozenset[str]
-    action: PolicyAction          # "notify_orchestrator" | "notify_tui" | "ignore"
-    template: str
-
-def resolve_policies(configured: Sequence[PolicySpec] | None) -> tuple[ResolvedPolicy, ...]: ...
-```
+A `ResolvedPolicy` is `(on: frozenset[str], action, template)` with
+`action` one of `notify_orchestrator` / `notify_tui` / `ignore`;
+`resolve_policies` renders the configured `PolicySpec` sequence.
 
 An absent/empty config `policies` section activates the built-in defaults
 (`FindingCandidate` → `notify_orchestrator`/`verify_finding`;
@@ -84,35 +69,28 @@ An absent/empty config `policies` section activates the built-in defaults
 `GuardrailBlocked`, `ScopeChanged` → `notify_orchestrator`/`generic`;
 `AttackTreeUpdated`+`TaskRequested`+`TaskCompleted` → `notify_tui`/
 `generic`); a non-empty section replaces them wholesale. A policy **only
-injects a notification** — it never calls tools or `task()` itself.
+injects a notification** — it never calls tools or `task()` itself —
+enforced by `TestPolicies` and `TestTuiAndIgnore`.
 
 `_handle_envelope` (the live bus subscription's entry point — resume replay
 goes through the separate `_replay_envelope`, both sharing the
-`_last_event_id` watermark skip) applies one envelope: envelopes at or before the `_last_event_id` watermark
-are skipped (idempotent); `match_policy` finds the first policy covering the
-type; `notify_tui` counts (and delivers via `notify_tui_sink` when wired);
-`notify_orchestrator` renders via `render_policy_notification` (template
-fields = envelope id/type + payload fields, unknown field → generic
-fallback), **projects the rendered text through the session
-`ContextProjector`** (target-derived payload content is untrusted), and
-queues it for the next step boundary.
+`_last_event_id` watermark skip) applies one envelope: envelopes at or
+before the watermark are skipped (idempotent); `match_policy` finds the
+first policy covering the type; `notify_tui` counts (and delivers via
+`notify_tui_sink` when wired); `notify_orchestrator` renders via
+`render_policy_notification` (template fields = envelope id/type + payload
+fields, unknown field → generic fallback), **projects the rendered text
+through the session `ContextProjector`** (target-derived payload content is
+untrusted — enforced by `TestUntrustedMarkers`), and queues it for the next
+step boundary.
 
 ### CorrelationMiddleware — the task() ledger
 
-```python
-class CorrelationMiddleware(AgentMiddleware):
-    def __init__(
-        self,
-        emit: PlatformEmit,
-        projector: ContextProjector | None = None,
-        *,
-        registry: DelegationRegistry | None = None,
-        inbox: NudgeInbox | None = None,
-    ) -> None: ...
-```
-
+`CorrelationMiddleware(emit, projector?, *, registry?, inbox?)` wraps the
+L0 `AgentMiddleware` (full signature in `src/swarmy/core/runtime.py`).
 `awrap_tool_call` intercepts only `task` calls (everything else passes
-through):
+through) — enforced by `TestCorrelationMiddleware`,
+`TestFailedDelegationJournaling` and `TestCorrelationDigestProjection`:
 
 ```text
 task(subagent_type, description)
@@ -146,16 +124,9 @@ addressable after a restart when the in-memory ledger is gone.
 
 ### Thread reads via L0 checkpoint stamps (AD-13)
 
-```python
-class SubagentThread(NamedTuple):
-    checkpoint_ns: str
-    tool_call_id: str
-    subagent: str
-    correlation_id: str
-    status: str
-    label: str
-    source: ThreadSource    # "ledger" | "artifact" | "checkpointer"
-```
+A `SubagentThread` is the NamedTuple
+`(checkpoint_ns, tool_call_id, subagent, correlation_id, status, label,
+source)` with `source` one of `ledger` / `artifact` / `checkpointer`.
 
 - `thread_messages(checkpoint_ns="")` — the documented `aget_state` read of
   one thread's checkpointed messages (raw; display projection is the
@@ -165,8 +136,8 @@ class SubagentThread(NamedTuple):
   oldest-first). Subagent checkpoints carry the L0 stamps
   `ls_agent_type == "subagent"`, `lc_subagent_tool_call_id`,
   `lc_agent_name` — L0-internal data read by name, not a documented L0 API
-  and not a private import; `tests/unit/core/test_runtime.py::
-  test_l0_checkpoint_stamps_are_pinned` reads the installed deepagents
+  and not a private import; `test_l0_checkpoint_stamps_are_pinned`
+  (`tests/unit/core/test_runtime.py`) reads the installed deepagents
   source and fails loudly if an upgrade renames them (the failure would
   otherwise be a silent empty transcript). Namespaces join with the ledger
   (`source="ledger"`); after a restart the `task()` ToolMessage artifact
@@ -179,37 +150,32 @@ class SubagentThread(NamedTuple):
 
 ### Decisions and resume
 
-```python
-async def submit_decision(
-    self,
-    request_id: str,
-    decision: Literal["approve", "edit", "reject"],
-    edited_args: Mapping[str, object] | None = None,
-) -> object: ...
+`submit_decision(request_id, decision, edited_args=None)` hands the
+decision to the approval queue (which journals `OperatorDecision` first),
+then invokes the returned `Command(resume=…)` under the single-writer
+lock; a failed resume re-enqueues the retired requests
+(`ApprovalQueue.reinstate`) before re-raising — the interrupt stays
+answerable (enforced by `TestResumeFailureReinstatement`,
+`tests/unit/core/test_hitl.py`). Judge-escalation requests carry an empty
+resume mapping (the registry resolution happened in the queue) and return
+`None`.
 
-async def restore(self, journal_tail: Callable[[int], Awaitable[Sequence[EventEnvelope]]]) -> int: ...
-```
-
-`submit_decision` hands the decision to the approval queue (which journals
-`OperatorDecision` first), then invokes the returned `Command(resume=…)`
-under the single-writer lock; a failed resume re-enqueues the retired
-requests (`ApprovalQueue.reinstate`) before re-raising — the interrupt
-stays answerable. Judge-escalation requests carry an empty resume mapping
-(the registry resolution happened in the queue) and return `None`.
-
-`restore` (called by `Session.resume` with `JournalReader.range`):
-`_refresh_approvals` re-enqueues pending interrupts, then the whole journal
-is scanned through `_replay_envelope` — the watermark is seeded by the scan
-(no stale-notification flood, Issue #27) and `OperatorMessage` rows the
-checkpointed message history does not prove delivered are re-queued
-(Issue #46). `swap_graph` installs a recompiled graph with the same thread
-id.
+`restore(journal_tail)` (called by `Session.resume` with
+`JournalReader.range`): `_refresh_approvals` re-enqueues pending
+interrupts, then the whole journal is scanned through `_replay_envelope` —
+the watermark is seeded by the scan (no stale-notification flood,
+Issue #27) and `OperatorMessage` rows the checkpointed message history does
+not prove delivered are re-queued (Issue #46) — enforced by
+`TestResumeWatermark` and `TestRestoreOperatorMessages`. `swap_graph`
+installs a recompiled graph with the same thread id (exercised by the
+mode-switch tests in `tests/unit/core/test_session.py`).
 
 ## Error Handling
 
 - A failed delegation emits `TaskCompleted` with `status: "failed"` and
   re-raises the original error — no dangling `TaskRequested` in the journal
-  (cancellation stays unjournaled: interrupted, not failed).
+  (cancellation stays unjournaled: interrupted, not failed) — enforced by
+  `TestFailedDelegationJournaling`.
 - A failed `run_step` re-queues only the drained injections the checkpoint
   does not prove delivered; if the state snapshot itself fails, the
   fallback re-queues everything (never silently lose steering input) and
@@ -219,19 +185,23 @@ id.
 - Resume diagnostics (failed resume invocation, snapshot failure) log with
   tracebacks under `swarmy.core.runtime` and surface the exception to the
   caller.
+- Skills reload through `reload_skills` is enforced by `TestSkillsReload`.
 
 ## Invariants
 
 - At most one `ainvoke`/`astream` against the orchestrator graph is active
-  at any moment (AD-8); `active_calls` never exceeds 1.
+  at any moment (AD-8); `active_calls` never exceeds 1 — enforced by
+  `TestSingleWriter`.
 - A policy reaction is a projected notification queued for the next step
-  boundary — policies never call tools, `task()` or re-enter the graph.
+  boundary — policies never call tools, `task()` or re-enter the graph —
+  enforced by `TestPolicies`.
 - Every injected text (notification, operator message, direct `user_text`)
   passes through the session `ContextProjector` before entering the graph;
   operator streams use `mark_untrusted=False` (D25), rendered policy
-  notifications use the default untrusted marking.
+  notifications use the default untrusted marking — enforced by
+  `TestOperatorMessageProjection` and `TestUntrustedMarkers`.
 - The `_last_event_id` watermark is monotonic: a journal row is dispatched
-  at most once per runtime lifetime.
+  at most once per runtime lifetime — enforced by `TestResumeWatermark`.
 - One delegation has one correlation id: a HITL-paused replay keeps the
   running record's id and its queued nudges.
 - The delegation exit (drain + complete) and the operator nudge
@@ -242,7 +212,7 @@ id.
 - Thread reads use only documented LangGraph APIs (`aget_state`,
   `alist`); the L0 stamp keys are pinned by a test that fails loudly.
 - `TaskCompleted` digests come from the delegation's `ToolMessage` text,
-  never from `str(Command)`.
+  never from `str(Command)` — enforced by `TestCorrelationDigestProjection`.
 
 ## Related Specs
 

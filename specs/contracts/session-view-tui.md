@@ -4,7 +4,7 @@
 
 The TUI package (`swarmy.tui`) reads the open session only through the `SessionView` facade plus `events.models` and `memory.models` — annotation-only `TYPE_CHECKING` imports of `swarmy.core.session` and `swarmy.events.bus` (the `subscribe()` return typing) are exempt because they create no runtime coupling — and imports no L0 root and no store/bus/runtime/engine internals; every operator write routes through facade methods so it is journaled exactly like a headless step (arch §10.2/§10.3).
 
-The rule is enforced continuously: `tests/unit/test_architecture.py` bounds `swarmy.tui` to the allowlist `(swarmy.core.session, swarmy.events.models, swarmy.memory.models)` with `forbid_l0`, `tests/unit/tui/test_state.py::test_tui_imports_pull_no_core_or_l0` checks the runtime import surface, and `tests/integration/tui/test_tui_dependency_inversion.py` runs the integration suite with every `swarmy.tui` import blocked by a meta-path finder (the core works without the TUI).
+The rule is enforced continuously: `tests/unit/test_architecture.py` bounds `swarmy.tui` to the allowlist `(swarmy.core.session, swarmy.events.models, swarmy.memory.models)` with `forbid_l0`, `tests/unit/tui/test_state.py::test_tui_imports_pull_no_core_or_l0` checks the runtime import surface, and `tests/integration/tui/test_tui_dependency_inversion.py` runs the integration suite with every `swarmy.tui` import blocked by a meta-path finder (the core works without the TUI). The facade surface itself is pinned by the SessionView tests in `tests/unit/tui/test_state.py`.
 
 ## Interfaces
 
@@ -36,26 +36,19 @@ The `TuiState` co-consumer is not part of the contract surface: it is the TUI's 
 
 ## Initialization
 
-`SwarmyTui.__init__(session, opening_goal=None)` (after `register_swarmy_theme`) constructs the two objects in one place:
-
-```python
-self.view = SessionView(session)
-self.state = TuiState(self.view)
-```
-
-`SwarmyTui.on_mount` then starts the consumption side: `self.state.start()` subscribes `TuiState._on_event` to the session bus via `view.subscribe` (exactly one subscription; `stop()` unsubscribes), the session loop is started through `run_session_loop` (the Textual `@work(exclusive=True)` worker `_session_worker`, settled on quit via `_settle_workers`), and the opening goal — the mission goal from a goal file — is journaled as the first `OperatorMessage` through `view.send_operator_message` (the same path as a typed message). The console mounts only against an already-open session; opening/resuming is the CLI's job.
+`SwarmyTui.__init__(session, opening_goal=None)` (after `register_swarmy_theme`) constructs the facade and the state container in one place: `SessionView(session)` and `TuiState(view)`. `SwarmyTui.on_mount` then starts the consumption side: `state.start()` subscribes `TuiState._on_event` to the session bus via `view.subscribe` (exactly one subscription; `stop()` unsubscribes), the session loop is started through `run_session_loop` (the Textual `@work(exclusive=True)` worker `_session_worker`, settled on quit via `_settle_workers`), and the opening goal — the mission goal from a goal file — is journaled as the first `OperatorMessage` through `view.send_operator_message` (the same path as a typed message). The console mounts only against an already-open session; opening/resuming is the CLI's job.
 
 ## Data Flow Across Boundary
 
-Events (L1 → L2, push): the bus delivers each envelope to `TuiState._on_event`, which buffers it and sets the wake event; `wait_batch(poll_after)` returns every buffered envelope as ONE coalesced batch (each exactly once, an empty batch on poll expiry), `kick()` wakes the consumer after operator actions, and `drain_pending()` is the non-blocking drain used while an orchestrator step runs — the loop keeps folding the events the bus dispatcher delivers mid-step into the feed without waiting. Batches drive the bounded windows (`FEED_MAX`, `REPLIES_MAX`, `SYSTEM_ERRORS_MAX=20`), the dirty-tab model, and the agent chips.
+Events (L1 → L2, push): the bus delivers each envelope to `TuiState._on_event`, which buffers it and sets the wake event; `wait_batch(poll_after)` returns every buffered envelope as ONE coalesced batch (each exactly once, an empty batch on poll expiry), `kick()` wakes the consumer after operator actions, and `drain_pending()` is the non-blocking drain used while an orchestrator step runs — the loop keeps folding the events the bus dispatcher delivers mid-step into the feed without waiting. Batches drive the bounded windows (`FEED_MAX`, `REPLIES_MAX`, `SYSTEM_ERRORS_MAX=20`), the dirty-tab model, and the agent chips — enforced by the state and chat-column tests (`tests/unit/tui/`).
 
 Threads (L2 → L1, pull): `TuiState.load_thread` reads `view.thread_messages()` / `view.subagent_threads()` / `view.subagent_messages(correlation_id)` when the operator selects an agent chip or delegation; every L0 message is projected into `MessageInfo` inside the facade so no panel touches the L0 stack.
 
-Decisions and mentions (L2 → L1, write seams): the ApprovalCard posts its decision → `view.submit_decision(request_id, decision, edited_args)`; the composer → `view.send_operator_message(text)` or, in nudge mode, `view.nudge_subagent(correlation_id, text)`; both journal first (the write is audit-equivalent to a headless step).
+Decisions and mentions (L2 → L1, write seams): the ApprovalCard posts its decision → `view.submit_decision(request_id, decision, edited_args)`; the composer → `view.send_operator_message(text)` or, in nudge mode, `view.nudge_subagent(correlation_id, text)`; both journal first (the write is audit-equivalent to a headless step) — enforced by `tests/unit/tui/chat/` and `tests/integration/hitl/`.
 
 Steps: the worker runs one orchestrator step at a time — `asyncio.create_task(view.run_step())` — while `drain_pending` keeps folding batches; the step result is absorbed by `TuiState.absorb` (orchestrator reply/todos projection).
 
-Rendering: memory rows and journal text are RAW (pentesters need raw data); every screen projection goes through `mask`/`display`/`display_parts` so no secret reaches the screen and §6.8 markers never parse as markup.
+Rendering: memory rows and journal text are RAW (pentesters need raw data); every screen projection goes through `mask`/`display`/`display_parts` so no secret reaches the screen and §6.8 markers never parse as markup — enforced by `tests/unit/tui/test_render.py`.
 
 ## Error Propagation
 

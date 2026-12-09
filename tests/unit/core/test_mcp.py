@@ -333,3 +333,34 @@ async def test_no_configured_server_adds_nothing_to_the_toolset(tmp_path: Path) 
 def _bound_name(tool: object) -> str:
     """The name of a graph-bound tool: a ``BaseTool.name`` or a callable's ``__name__``."""
     return str(getattr(tool, "name", None) or getattr(tool, "__name__", ""))
+
+
+async def test_mcp_tools_never_enter_a_subagent_toolset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """specs/domains/mcp.md invariant: MCP tools are orchestrator-only.
+
+    The orchestrator graph binds the server's ``BaseTool`` objects; every
+    subagent toolset is assembled by ``Session._module_platform_toolset``
+    from the fixed platform list — an MCP tool name must never leak into
+    one (subagents delegate nothing outward; the orchestrator is the only
+    L0 graph the MCP tools bind to).
+    """
+    _patch_listing(monkeypatch, [MCPTool(server="mcp-1", tool=_tool("mcp-1_fetch"))])
+    session = await Session.open(
+        config=_config(tmp_path, [_SERVER]), session_dir=tmp_path / "s", model=one_shot_model()
+    )
+    try:
+        # Precondition: the orchestrator really binds the listed MCP tool.
+        assert "mcp-1_fetch" in [_bound_name(tool) for tool in session._orchestrator_tool_list()]
+        subagents = session.modules.subagent_dicts() if session.modules is not None else []
+        assert subagents, "the roster must carry subagents for the pin to mean anything"
+        for subagent in subagents:
+            names = {_bound_name(fn) for fn in subagent["tools"]}
+            leaked = [name for name in names if name.startswith("mcp-")]
+            assert not leaked, (
+                f"subagent {subagent['name']} carries MCP tools {leaked}: "
+                "MCP tools are orchestrator-only (mcp.md invariant)"
+            )
+    finally:
+        await session.close()

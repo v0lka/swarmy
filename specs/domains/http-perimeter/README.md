@@ -18,51 +18,30 @@ The execution perimeter is everything between an approved tool call and the targ
 
 ## Core Types
 
-```python
-class ScopeVerdict(BaseModel):          # frozen, extra="forbid"
-    allowed: bool
-    denial_kind: ScopeDenialKind | None   # PARSE | SCHEME | HOST | PORT
-    reason: str | None                    # set exactly when allowed is False
+`ScopeVerdict` (frozen, `extra="forbid"`): `allowed`, `denial_kind`
+(`PARSE | SCHEME | HOST | PORT`), `reason` (set exactly when not allowed).
+`ScopeEntries` (the config `scope` section): `domains` (exact name or
+`*.subdomain`, dot boundary), `ip_subnets` (IPv4/IPv6 networks, parsed by
+`ipaddress`), `ports` (omitted → scheme defaults 80/443), `schemes`
+(omitted → http+https) — the match matrices are pinned by
+`test_domain_match_matrix` / `test_ip_subnet_match_matrix` /
+`test_scheme_allowlist_matrix` / `test_default_port_matrix`
+(`tests/unit/tools/test_scope.py`). `ResourceLimits` — all fields
+required and strictly positive (see the `limits` rows of the field table
+in [../configuration.md](../configuration.md); enforced by
+`tests/unit/tools/test_limits.py`). Burst constants (in
+`src/swarmy/tools/limits.py`): `MIN_BURST_REQUESTS = 2`,
+`MAX_BURST_REQUESTS = 30`, `MAX_BURST_GROUPS_PER_SESSION = 10`.
 
-class ScopeEntries(BaseModel):          # the session config `scope` section
-    domains: list[str] = []             # exact name or *.subdomain (dot boundary)
-    ip_subnets: list[str] = []          # IPv4/IPv6 networks, parsed by ipaddress
-    ports: list[int] = []               # omitted → scheme defaults (80/443)
-    schemes: list[str] = []             # omitted → ("http", "https")
-
-class ResourceLimits(BaseModel):        # all fields required, gt=0
-    rate_limit: float                   # requests per second, per host
-    max_concurrent_requests: int        # global, all hosts summed
-    max_body_bytes: int                 # both directions (request cap + read cutoff)
-    max_redirect_depth: int             # ge=1; hop counter in the client pipeline
-    total_request_budget: int           # per session, atomic
-    connect_timeout_s: float
-    read_timeout_s: float
-```
-
-Burst constants (in `src/swarmy/tools/limits.py`): `MIN_BURST_REQUESTS = 2`, `MAX_BURST_REQUESTS = 30`, `MAX_BURST_GROUPS_PER_SESSION = 10`.
-
-```python
-class RequestSpec(BaseModel):           # extra="forbid"
-    method: HttpMethod                  # Literal["GET","HEAD","POST","PUT","PATCH","DELETE"]
-    url: HttpUrl
-    headers: dict[str, str] = {}
-    query: dict[str, str] = {}
-    body: str | None = None
-    evidence: bool = True
-    evidence_depth: EvidenceDepth = "request_response"   # "request" | "request_response"
-
-class ResponseRecord(BaseModel):        # what the agent receives
-    status: int
-    reason: str
-    headers: dict[str, str]             # collapsed; repeated names comma-joined
-    body_preview: str                   # sanitized §6.8 projection — never the raw body
-    body_bytes: int                     # declared Content-Length or bytes actually read
-    elapsed_ms: int
-    redirects: list[str]               # followed redirect URL chain
-    evidence_id: int | None
-    request_id: str                     # uuid4 correlation id (evidence folder name)
-```
+`RequestSpec` (`extra="forbid""): `method` (the six `HttpMethod` values),
+`url`, `headers`, `query`, `body?`, `evidence` (default `True`),
+`evidence_depth` (`request` | `request_response`). `ResponseRecord` — what
+the agent receives: `status`, `reason`, collapsed `headers`,
+`body_preview` (sanitized §6.8 projection — never the raw body),
+`body_bytes`, `elapsed_ms`, the followed `redirects` chain,
+`evidence_id?`, `request_id` (uuid4 — the evidence folder name). Full
+fields in `src/swarmy/tools/http/models.py` (wire-safe validators enforced
+by `tests/unit/tools/http/test_models.py`).
 
 Tool risk classes (`src/swarmy/tools/http/tools.py`, `_RISK_BY_TOOL`): `http_get` → `passive`; `http_post`, `http_put`, `http_delete` → `network-write`. Method→tool identity for direct client calls (`_TOOL_OF_METHOD` in `client.py`): GET/HEAD → `http_get`, POST/PATCH → `http_post`, PUT → `http_put`, DELETE → `http_delete` — every client self-evaluation name is a real platform tool.
 
@@ -70,7 +49,7 @@ Client-side rule ids (all `invariant:` prefixed, `src/swarmy/tools/http/client.p
 
 ## Flow
 
-`SwarmyHttpClient.request(spec, tool_name=None)` runs the arch §6.2 pipeline **in order**:
+`SwarmyHttpClient.request(spec, tool_name=None)` runs the arch §6.2 pipeline **in order** (enforced by `tests/unit/tools/http/test_client.py` — pipeline order, per-hop re-checks, timeouts/transport journaled, digests masked, body cap; the cross-layer trace is [../../architecture/data-flow.md](../../architecture/data-flow.md)):
 
 ```
 request(spec)
@@ -111,11 +90,11 @@ request(spec)
          tool_class="http_preview")  — the only thing the model sees
 ```
 
-Redirect method rewrite (`_hop_method`): `303` rewrites to GET (HEAD stays HEAD); `301`/`302` rewrite POST→GET; `307`/`308` preserve method and body. The caller's query applies only to the first hop; hops 1..n follow the target's `Location` URL verbatim.
+Redirect method rewrite (`_hop_method`): `303` rewrites to GET (HEAD stays HEAD); `301`/`302` rewrite POST→GET; `307`/`308` preserve method and body — enforced by `test_redirect_hop_rules_follow_the_rewritten_method` and the redirect tests (`tests/unit/tools/http/test_client.py`). The caller's query applies only to the first hop; hops 1..n follow the target's `Location` URL verbatim.
 
-`ScopeRegistry.check(url)` evaluation order (fixed): parse → scheme → port-default resolution (no explicit port and no default for the scheme denies `PORT`) → host (IP subnets first, then domains with the dot boundary — `evilexample.com` never matches `example.com`) → port. First failure becomes the verdict. Denials are returned, never raised — LLM-authored URLs are untrusted data.
+`ScopeRegistry.check(url)` evaluation order (fixed): parse → scheme → port-default resolution (no explicit port and no default for the scheme denies `PORT`) → host (IP subnets first, then domains with the dot boundary — `evilexample.com` never matches `example.com`) → port. First failure becomes the verdict. Denials are returned, never raised — LLM-authored URLs are untrusted data (`test_denial_reason_is_agent_facing`, `test_verdict_is_frozen`).
 
-`ResourceLimiter.acquire(host, method)` (the single ordinary entry point) returns an async context manager with the ordering **budget → semaphore → rate bucket**:
+`ResourceLimiter.acquire(host, method)` (the single ordinary entry point) returns an async context manager with the ordering **budget → semaphore → rate bucket** (enforced by the acquire-order tests in `tests/unit/tools/test_limits.py`):
 
 - budget: atomic check-and-decrement (no `await` between); exhausted → `BudgetExhausted` (rule id `invariant:budget`); a cancellation while still waiting refunds the slot — the request never started;
 - semaphore: one global `asyncio.Semaphore(max_concurrent_requests)`;
@@ -125,21 +104,21 @@ Redirect method rewrite (`_hop_method`): `303` rewrites to GET (HEAD stays HEAD)
 
 ## Invariants
 
-- Every network call to the target goes through `SwarmyHttpClient.request` (or `RaceBurstSender.execute`) **after** `GuardrailPipeline` approval — checked pre-connect, before any socket opens.
-- Every deny is journaled as `GuardrailBlocked` (journal-first, through the injected `HttpClientEvents` sink) **before** `GuardrailBlocked` is raised; the masked args digest (secret values replaced with `<masked:name>`, then routed through the projector) rides on every event — no verbatim operator secret reaches the journal.
-- The budget counts requests, redirect hops included; each hop acquires the limiter again.
-- Redirects are executed manually — every hop re-runs the deterministic guardrail pipeline (F-7), the scope check, the marked-endpoint check and the DNS-rebinding guard, and re-acquires the limiter.
-- The DNS-rebinding guard is fail-closed: a hung resolver (10 s) or an out-of-subnet resolution denies the hop; the first resolution per hostname is pinned for the session and a vanished pin denies (rotation that keeps the pinned record stays allowed); the connection targets a verified address while `Host`/SNI/cert verification stay the original name.
-- A timeout or transport failure never surfaces as a raw exception: it is journaled (`invariant:timeout` / `invariant:transport`) and returned as agent feedback text carrying only the exception type name.
-- Outbound hygiene is warn-not-block: an operator secret detected in headers/body/query publishes `OutboundSecretWarn` and masks the preview — the call proceeds.
-- Evidence is raw and byte-for-byte (D21): `evidence/<request_id>/` holds `request.txt` (+ `response.txt` for `request_response` depth) plus one `hop-<n>/` pair per followed hop; bodies above `max_body_bytes` are cut with a `[truncated N bytes]` marker line.
+- Every network call to the target goes through `SwarmyHttpClient.request` (or `RaceBurstSender.execute`) **after** `GuardrailPipeline` approval — checked pre-connect, before any socket opens — enforced by `test_out_of_scope_call_never_opens_connection` (`tests/unit/tools/http/test_client.py`).
+- Every deny is journaled as `GuardrailBlocked` (journal-first, through the injected `HttpClientEvents` sink) **before** `GuardrailBlocked` is raised; the masked args digest (secret values replaced with `<masked:name>`, then routed through the projector) rides on every event — no verbatim operator secret reaches the journal — enforced by `test_blocked_digest_masks_operator_secret`.
+- The budget counts requests, redirect hops included; each hop acquires the limiter again — enforced by `test_redirect_chain_rechecks_scope_and_limits_per_hop` and the budget tests.
+- Redirects are executed manually — every hop re-runs the deterministic guardrail pipeline (F-7), the scope check, the marked-endpoint check and the DNS-rebinding guard, and re-acquires the limiter — enforced by `test_redirect_hop_reevaluates_engine_rules`, `test_redirect_hop_module_rules_fire_per_hop`.
+- The DNS-rebinding guard is fail-closed: a hung resolver (10 s) or an out-of-subnet resolution denies the hop; the first resolution per hostname is pinned for the session and a vanished pin denies (rotation that keeps the pinned record stays allowed); the connection targets a verified address while `Host`/SNI/cert verification stay the original name — enforced by `test_first_resolution_is_pinned_and_rebinding_denied`, `test_resolver_timeout_denies_the_hop`, `test_connection_targets_the_verified_address`.
+- A timeout or transport failure never surfaces as a raw exception: it is journaled (`invariant:timeout` / `invariant:transport`) and returned as agent feedback text carrying only the exception type name — enforced by `test_timeout_returns_feedback_and_journals_invariant_timeout`, `test_transport_error_journals_invariant_transport`.
+- Outbound hygiene is warn-not-block: an operator secret detected in headers/body/query publishes `OutboundSecretWarn` and masks the preview — the call proceeds — enforced by `test_outbound_secret_warns_but_proceeds_and_masks`.
+- Evidence is raw and byte-for-byte (D21): `evidence/<request_id>/` holds `request.txt` (+ `response.txt` for `request_response` depth) plus one `hop-<n>/` pair per followed hop; bodies above `max_body_bytes` are cut with a `[truncated N bytes]` marker line — enforced by the evidence-layout tests (`test_evidence_head_carries_single_http_prefix`, `test_redirect_chain_records_every_hop_pair`).
 - The agent sees only the sanitized `body_preview`; raw bodies stay in evidence.
-- The scope allowlist may only grow through an operator decision: `extend(entries, origin)` requires `origin == "operator"` (`ScopeExtensionDenied` otherwise); `mark_out_of_scope` is a restriction and needs no gate.
-- The limiter is session-global and caller-agnostic: limits are the summed swarm pressure across all parallel delegations (one instance per session, D19).
+- The scope allowlist may only grow through an operator decision: `extend(entries, origin)` requires `origin == "operator"` (`ScopeExtensionDenied` otherwise); `mark_out_of_scope` is a restriction and needs no gate — enforced by `test_extend_requires_operator_origin` and the marked-endpoint tests (`tests/unit/tools/test_scope.py`).
+- The limiter is session-global and caller-agnostic: limits are the summed swarm pressure across all parallel delegations (one instance per session, D19) — enforced by `tests/unit/tools/test_limits.py`.
 
 ## Configuration
 
-`scope` section (`session.yaml`, `ScopeEntries`): `domains`, `ip_subnets`, `ports`, `schemes` — all optional lists; empty/omitted entries mean the fail-closed default (empty allowlist denies every host; omitted `ports` → 80/443; omitted `schemes` → http+https). Malformed entries abort the session at start (fail-fast).
+`scope` section (`session.yaml`, `ScopeEntries`): `domains`, `ip_subnets`, `ports`, `schemes` — all optional lists; empty/omitted entries mean the fail-closed default (empty allowlist denies every host; omitted `ports` → 80/443; omitted `schemes` → http+https). Malformed entries abort the session at start (fail-fast) — enforced by `test_scope_entries_validation_fails_fast` (`tests/unit/tools/test_scope.py`).
 
 `limits` section (`ResourceLimits`): `rate_limit`, `max_concurrent_requests`, `max_body_bytes`, `max_redirect_depth`, `total_request_budget`, `connect_timeout_s`, `read_timeout_s` — all required and strictly positive (`max_redirect_depth ≥ 1`); a partially specified section is a session-start failure.
 

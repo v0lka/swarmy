@@ -45,71 +45,46 @@ class EventSource(StrEnum):
     MODULE = "module"  # a subagent module; source_detail = module name
 ```
 
-The 16 payload models of the v0.1 taxonomy (all `extra="forbid"`):
-
-| Type | Payload model | Fields |
-| --- | --- | --- |
-| `TargetSet` | `TargetSetPayload` | `target_id`, `base_url` |
-| `ScopeChanged` | `ScopeChangedPayload` | `added: list[ScopeEntry]`, `operator_comment` — the only payload embedding a domain model |
-| `EndpointsDiscovered` | `EndpointsDiscoveredPayload` | `endpoints: list[int]`, `out_of_scope_count` |
-| `EndpointUpdated` | `EndpointUpdatedPayload` | `endpoint_id` |
-| `FindingCandidate` | `FindingCandidatePayload` | `finding_id`, `finding_type`, `endpoint_ref`, `evidence_refs` |
-| `FindingVerified` | `FindingVerifiedPayload` | `finding_id`, `severity?`, `reason?` |
-| `FindingRejected` | `FindingRejectedPayload` | `finding_id`, `severity?`, `reason?` |
-| `AttackTreeUpdated` | `AttackTreeUpdatedPayload` | `tree_id`, `op: "add_node"|"add_edge"`, `node_id?`, `edge_id?` |
-| `GuardrailBlocked` | `GuardrailBlockedPayload` | `tool_name`, `rule_id`, `layer: "invariant"|"engine"|"module"|"judge"`, `reason`, `tool_args_digest` |
-| `TaskRequested` | `TaskRequestedPayload` | `correlation_id`, `subagent`, `status`, `summary_digest` |
-| `TaskCompleted` | `TaskCompletedPayload` | `correlation_id`, `subagent`, `status`, `summary_digest` |
-| `SubagentNudged` | `SubagentNudgedPayload` | `correlation_id`, `subagent`, `nudge_digest`, `origin="operator"`, `status="queued"` |
-| `OperatorMessage` | `OperatorMessagePayload` | `text_digest` |
-| `OperatorDecision` | `OperatorDecisionPayload` | `request_id`, `decision: "approve"|"edit"|"reject"`, `edited_args_digest?` |
-| `OutboundSecretWarn` | `OutboundSecretWarnPayload` | `tool_name`, `request_id`, `secret_names`, `locations` |
-| `RaceBurstExecuted` | `RaceBurstExecutedPayload` | `n`, `technique: "last-byte"`, `host`, `release_jitter_ms`, `delays_ms`, `statuses`, `evidence_ids` |
+The 16 payload models of the v0.1 taxonomy (all `extra="forbid"`; payload
+shapes — fields and strictness — live in `src/swarmy/events/models.py` and
+are pinned by `tests/unit/events/test_models.py`):
+`TargetSet`, `ScopeChanged`, `EndpointsDiscovered`, `EndpointUpdated`,
+`FindingCandidate`, `FindingVerified`, `FindingRejected`,
+`AttackTreeUpdated`, `GuardrailBlocked`, `TaskRequested`, `TaskCompleted`,
+`SubagentNudged`, `OperatorMessage`, `OperatorDecision`,
+`OutboundSecretWarn`, `RaceBurstExecuted`. Payloads carry domain ids plus
+sanitized digests — no nested domain objects, the single documented
+exception being `ScopeChangedPayload` (embeds `ScopeEntry` + the operator
+comment).
 
 The registry is process-global, with a per-load lifecycle (D32): the module
 loader calls `EventRegistry.reset()` at the start of every `load()` so a
 failed or repeated load cannot leak its module types into later loads
-("one load = one taxonomy"):
+("one load = one taxonomy"). `EventRegistry` exposes `reset()`,
+`register(name, payload_cls)` (duplicates and non-models are errors — the
+module-collision guard), `get(name)` (`KeyError` naming the unknown type
+and listing what exists) and `create(name, payload_data)` — enforced by
+`tests/unit/events/test_models.py`.
 
-```python
-class EventRegistry:
-    @classmethod
-    def reset(cls) -> None: ...      # drop module-added types, re-register the 16 built-ins
-    @classmethod
-    def register(cls, name: str, payload_cls: type[BaseModel]) -> None: ...
-    #    duplicates and non-models are errors (module-collision guard)
-    @classmethod
-    def get(cls, name: str) -> type[BaseModel]: ...
-    #    KeyError naming the unknown type and listing what exists
-    @classmethod
-    def create(cls, name: str, payload_data: Mapping[str, object]) -> BaseModel: ...
-```
-
-Ten built-in types only the platform may append — `make_emit_tool` rejects
+Ten built-in types only the platform may append — `TargetSet`,
+`ScopeChanged`, `GuardrailBlocked`, `TaskRequested`, `TaskCompleted`,
+`SubagentNudged`, `OperatorMessage`, `OperatorDecision`,
+`OutboundSecretWarn`, `RaceBurstExecuted` (`PLATFORM_ONLY_EVENT_TYPES`,
+pinned by `tests/unit/events/test_models.py`). `make_emit_tool` rejects
 them for every non-`PLATFORM` source (module, orchestrator), so a
 prompt-injected agent can neither forge nor suppress an audit or control
-row:
-
-```python
-PLATFORM_ONLY_EVENT_TYPES: frozenset[str] = frozenset({
-    "TargetSet", "ScopeChanged", "GuardrailBlocked", "TaskRequested",
-    "TaskCompleted", "SubagentNudged", "OperatorMessage",
-    "OperatorDecision", "OutboundSecretWarn", "RaceBurstExecuted",
-})
-```
+row — enforced by `tests/unit/events/test_emit.py`.
 
 The reader-side decode fallback (deliberately NOT registered — a marker,
-not an emittable type):
-
-```python
-class UnknownEventPayload(BaseModel):
-    original_type: str  # the stored (unregistered) event type name
-    raw_payload: str  # the stored payload JSON TEXT, kept raw (D21)
-```
+not an emittable type): a journal row whose type is unknown to the current
+process decodes as `UnknownEventPayload` (`original_type` + the raw
+payload JSON kept raw, D21) instead of raising — enforced by
+`tests/unit/events/test_journal.py`.
 
 ## Flow
 
-The emit path (agent-side `emit_event` and platform-side emits share it):
+The emit path (agent-side `emit_event` and platform-side emits share it) —
+enforced by `tests/unit/events/test_emit.py` and `test_contour.py`:
 
 ```text
 emit_event(type, payload)
@@ -131,31 +106,38 @@ emit_event(type, payload)
 last_insert_rowid()`, which a concurrent INSERT between awaits could
 hijack) and commits **before** returning the envelope: the journal-first
 order of arch §5.3 is a structural property of this code path, not a
-convention.
+convention — enforced by `tests/unit/events/test_journal.py`.
 
 ## Invariants
 
 - Every event is appended to the journal before any fan-out; the journal is
   append-only (enforced again by the `events_no_update` /
-  `events_no_delete` schema triggers).
+  `events_no_delete` schema triggers) — enforced by
+  `tests/unit/events/test_journal.py` and `tests/unit/memory/test_schema.py`.
 - The journal-assigned `id` is monotonic and is the delivery order of the
-  bus — every subscriber observes ascending ids.
+  bus — every subscriber observes ascending ids — enforced by
+  `tests/unit/events/test_bus.py`.
 - Events are created only through `emit_event` (agents) or the platform
   emit contour; `source`/`source_detail` are bound by the factory and
-  never accepted from an agent.
-- `EventEnvelope.ts` is timezone-aware UTC (naive datetimes are rejected).
+  never accepted from an agent — enforced by
+  `tests/unit/events/test_emit.py`.
+- `EventEnvelope.ts` is timezone-aware UTC (naive datetimes are rejected) —
+  enforced by `tests/unit/events/test_models.py`.
 - Payloads carry domain ids plus sanitized digests only — no nested domain
   objects, the single documented exception being `ScopeChangedPayload`.
 - A module event type collision fails loudly at load time; the registry is
-  reset at the start of every module load (D32).
+  reset at the start of every module load (D32) — enforced by
+  `tests/unit/events/test_models.py` and `tests/unit/modules/test_loader.py`.
 - Platform-only types (`PLATFORM_ONLY_EVENT_TYPES`) are rejected for every
-  non-platform source regardless of any manifest grant.
+  non-platform source regardless of any manifest grant — enforced by
+  `tests/unit/events/test_emit.py`.
 - A subscriber handler exception is isolated — logged under the
   `swarmy.events` logger, delivery to that subscriber and all others
-  continues.
+  continues — enforced by `tests/unit/events/test_bus.py`.
 - One journal row whose type is unknown to the current process decodes as
   `UnknownEventPayload` instead of raising — it never bricks
-  resume/report/TUI reads; corruption of a known type still fails loudly.
+  resume/report/TUI reads; corruption of a known type still fails loudly —
+  enforced by `tests/unit/events/test_journal.py`.
 
 ## Configuration
 

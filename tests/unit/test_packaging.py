@@ -101,3 +101,20 @@ class TestRuntimeResolution:
         root = builtin_skills_root()
         assert root is not None, "orchestrator skills container not found"
         assert (root / "README.md").is_file()
+
+
+def test_deepagents_dependency_pin_is_declared() -> None:
+    """The L0 harness pin ``>=0.7.41,<0.8`` stays declared in ``pyproject.toml``.
+
+    specs/architecture/layers.md and specs/contracts/l0-deepagents.md: swarmy
+    depends on the pinned deepagents 0.7 minor line and upgrades only through
+    ``make upgrade-deepagents`` (D18). ``test_l0_roots_cover_every_locked_l0_distribution``
+    in ``test_architecture.py`` pins the *distribution roots* against
+    ``uv.lock``; this pin covers the *version bounds* — a silently widened
+    bound changes the L0 surface every wrapper file compiles against.
+    """
+    dependencies: list[str] = _pyproject()["project"]["dependencies"]
+    assert "deepagents>=0.7.41,<0.8" in dependencies, (
+        "the deepagents pin must stay '>=0.7.41,<0.8' — upgrades go through "
+        "make upgrade-deepagents (D18), never a silent widening"
+    )

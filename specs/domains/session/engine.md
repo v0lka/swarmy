@@ -31,46 +31,13 @@ in place for profile/mode switches.
 
 ### Build and recompile
 
-```python
-class Engine:
-    @classmethod
-    def build(
-        cls,
-        *,
-        system_prompt: str,
-        orchestrator_tools: Sequence[Any],
-        subagents: Sequence[dict[str, object]],
-        pipeline: GuardrailPipeline,
-        projector: Any,
-        correlation_middleware: CorrelationMiddleware,
-        tool_registry: ToolRegistry,
-        profile: StrictnessProfile,
-        mode: AutonomyMode,
-        significant_tools: Sequence[str],
-        model: str | BaseChatModel | None,
-        checkpointer_connection: AioConnection,
-        modules: ModuleRegistry,
-        module_overrides: Mapping[str, bool | InterruptOnConfig] | None = None,
-        skills: OrchestratorSkills | None = None,
-    ) -> Engine: ...
-
-    def recompile(
-        self,
-        *,
-        profile: StrictnessProfile,
-        mode: AutonomyMode,
-        system_prompt: str,
-        orchestrator_tools: Sequence[Any],
-        subagents: Sequence[dict[str, object]],
-        pipeline: GuardrailPipeline,
-        projector: Any,
-        correlation_middleware: CorrelationMiddleware,
-        tool_registry: ToolRegistry,
-        significant_tools: Sequence[str],
-        model: str | BaseChatModel | None,
-        module_overrides: Mapping[str, bool | InterruptOnConfig] | None = None,
-    ) -> None: ...
-```
+`Engine.build` takes, all keyword-only: `system_prompt`,
+`orchestrator_tools`, `subagents`, `pipeline`, `projector`,
+`correlation_middleware`, `tool_registry`, `profile`, `mode`,
+`significant_tools`, `model`, `checkpointer_connection`, `modules`,
+`module_overrides?`, `skills?`; `recompile` repeats the subset that can
+change on a profile/mode switch (full signatures in
+`src/swarmy/core/engine.py`).
 
 `build` runs three steps: `_interrupt_matrix` (render the arch §7.2 gates
 over the session registry), `build_skills_backend(skills,
@@ -80,27 +47,24 @@ same steps **on the same checkpointer connection**, so the thread state and
 every pending interrupt survive; the skills composite is kept from the
 build (`self._skills`), the module roster is the one the engine was built
 with (`self.modules`) — a profile/mode switch never changes the skills
-surface.
+surface. Enforced by the build/recompile/mode-switch tests in
+`tests/unit/core/test_session.py`.
 
 ### The single L0 call site
 
-```python
-return create_deep_agent(
-    model=model,
-    system_prompt=system_prompt,
-    tools=list(orchestrator_tools),
-    backend=skills_backend,
-    skills=skills.sources if skills is not None else None,
-    subagents=Engine._normalize_subagent_gates(list(subagents)),
-    middleware=middleware,
-    interrupt_on=interrupt_config,
-    checkpointer=AsyncSqliteSaver(checkpointer_connection),
-)
-```
+`Engine._compile` is the only place swarmy touches the untyped L0 surface
+(G3) — enforced by `test_create_deep_agent_has_exactly_one_call_site`
+(`tests/unit/test_architecture.py`) — and the only call site in the whole
+codebase (the verbatim call lives at `src/swarmy/core/engine.py`). It maps
+the assembled parts onto `create_deep_agent` kwargs: `model`,
+`system_prompt`, `tools` (the orchestrator tool callables),
+`backend=skills_backend`, `skills=skills.sources` (orchestrator container),
+`subagents` (gate-normalized by `_normalize_subagent_gates`),
+`middleware` (the ordered stack), `interrupt_on` (the rendered matrix),
+`checkpointer=AsyncSqliteSaver(checkpointer_connection)`.
 
-This is the only place swarmy touches the untyped L0 surface (G3): the
-per-file ruff/ty relaxations (`ANN401`, `Any`) exist for
-`src/swarmy/core/engine.py` alone. Everything else in `swarmy` stays fully
+The per-file ruff/ty relaxations (`ANN401`, `Any`) exist for
+`src/swarmy/core/engine.py` alone; everything else in `swarmy` stays fully
 typed. The checkpointer is the L0 `AsyncSqliteSaver` over the session
 database's dedicated `checkpointer` connection (checkpoints live in
 `memory.sqlite`, AD-6).
@@ -140,6 +104,10 @@ subagent (assembled in src/swarmy/modules/loader.py)
   ToolErrorFeedbackMiddleware()
 ```
 
+The order (and `ToolErrorFeedbackMiddleware` innermost) is enforced by the
+middleware-stack tests in `tests/unit/core/test_session.py` and
+`tests/unit/modules/test_loader.py`.
+
 ### Interrupt matrix normalization
 
 `_interrupt_matrix` renders the gates through
@@ -157,6 +125,10 @@ gates before they reach L0:
   filtered out of `allowed_decisions`;
 - `False` passes through; inputs are untouched (copies are returned).
 
+Enforced by `test_subagent_gates_carry_the_swarmy_decision_set`
+(`tests/unit/core/test_session.py`) and the decision-vocabulary tests in
+`tests/unit/core/test_hitl.py`.
+
 ### Skills backend mounting
 
 `build_skills_backend(skills, module_routes)` builds one `CompositeBackend`
@@ -170,7 +142,8 @@ same backend — `mode: fork` subagents inherit the orchestrator sources,
 module skills the arguments are `None`/omitted and the graph compiles with
 the default `StateBackend` (the pre-skills assembly). Disk paths are never
 passed as skill sources — the default `StateBackend` cannot read them
-(AD-10).
+(AD-10). Enforced by `tests/unit/core/test_skills.py` and the skills
+mounting tests in `tests/unit/core/test_session.py`.
 
 ## Error Handling
 
@@ -188,20 +161,22 @@ passed as skill sources — the default `StateBackend` cannot read them
 ## Invariants
 
 - `create_deep_agent` is called from exactly one place in the codebase:
-  `Engine._compile`.
+  `Engine._compile` — enforced by
+  `test_create_deep_agent_has_exactly_one_call_site`.
 - `recompile` compiles on the same checkpointer connection the engine was
   built with — thread state and pending interrupts survive a
-  profile/mode switch.
+  profile/mode switch (enforced by `tests/unit/core/test_session.py`).
 - The middleware stack order is fixed:
   Guardrail → Projector → Correlation → TodoList → ToolErrorFeedback
   (orchestrator), with `ToolErrorFeedbackMiddleware` always innermost.
 - The orchestrator carries the same guardrail/projector middleware pair as
   every subagent; its tools pass the guardrail pipeline on equal terms.
 - No subagent gate ever offers the L0 `respond` decision — operator
-  feedback rides `reject`/`edit` payloads only.
+  feedback rides `reject`/`edit` payloads only — enforced by
+  `test_subagent_gates_carry_the_swarmy_decision_set`.
 - The skills composite is part of the assembly, not of the profile/mode
   switch: a recompiled graph keeps the orchestrator container and every
-  module route.
+  module route — enforced by `tests/unit/core/test_skills.py`.
 - `Engine` performs no LLM calls, no I/O and no event emission — it only
   assembles.
 

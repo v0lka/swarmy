@@ -29,21 +29,20 @@ reference and the read-only evidence viewer.
 
 ## Behavior
 
+Widget behavior below is pinned by `tests/unit/tui/chat/`
+(`test_transcript.py`, `test_agents.py`, `test_input.py`,
+`test_approval_card.py`) and `tests/unit/tui/test_help.py`.
+
 ### The transcript — the full context window
 
 `ThreadProjector` projects the checkpointed thread of the inspected agent
 (`SessionView.thread_messages` / `subagent_messages`, cached in
-`TuiState.thread`) into `ChatEntry` rows:
-
-```python
-TAIL_WINDOW: Final[int] = 200     # entries kept in the DOM
-RESULT_BUDGET: Final[int] = 2000  # chars of a tool result at level 1
-ChatRole = Literal["operator", "ai", "tool", "reasoning", "nudge", "system"]
-
-ThreadProjector()(messages, *, operator_feed=(), system_errors=(),
-                  task_labels=None, task_durations=None, now=0.0)
-    -> list[ChatEntry]
-```
+`TuiState.thread`) into `ChatEntry` rows. Constants:
+`TAIL_WINDOW = 200` (entries kept in the DOM), `RESULT_BUDGET = 2000`
+(chars of a tool result at expansion level 1); `ChatRole` is one of
+`operator | ai | tool | reasoning | nudge | system`; the call shape is
+`ThreadProjector()(messages, *, operator_feed=(), system_errors=(),
+task_labels=None, task_durations=None, now=0.0) -> list[ChatEntry]`.
 
 - `human` messages are classified in order: a text starting with
   `"[operator nudge]"` is a nudge **inside** the subagent (the prefix is
@@ -216,23 +215,28 @@ target response is *shown*, never executed; TAB and LF stay themselves).
 
 - The transcript is the inspected agent's **full context window** — every
   message its model sees, projected — not a curated log; only the DOM is
-  bounded (the tail window).
+  bounded (the tail window) — enforced by `tests/unit/tui/chat/test_transcript.py`.
 - No target- or model-derived string is ever parsed as console markup:
   tool titles and tooltips are Rich `Text`, headers and hints are
-  `markup=False`, chip/nudge titles escape their interpolations.
+  `markup=False`, chip/nudge titles escape their interpolations — enforced
+  by `tests/unit/tui/test_render.py` and `tests/unit/tui/chat/`.
 - Untrusted spans keep the §6.8 red background (a Rich style on the text,
   not a CSS class the theme could restyle) and are shown verbatim — never
-  parsed as markdown.
+  parsed as markdown — enforced by `tests/unit/tui/test_render.py`.
 - The edit path is fail-closed: a digest that does not round-trip into the
   complete argument object refuses `Edit`; invalid JSON never leaves the
-  card; a decision for an unknown request is a stale-guard re-sync.
+  card; a decision for an unknown request is a stale-guard re-sync —
+  enforced by `tests/unit/tui/chat/test_approval_card.py`.
 - One decision in flight at a time (the busy guard); the decision is
-  served off the message pump.
+  served off the message pump — enforced by `tests/unit/tui/chat/test_approval_card.py`.
 - The composer in nudge mode can only target a running delegation (a
-  finished one disables it); the draft survives switches and relayouts.
+  finished one disables it); the draft survives switches and relayouts —
+  enforced by `tests/unit/tui/chat/test_input.py`.
 - A nudge is journaled before it is queued (the facade's ordering); the
   transcript shows it in both threads — the orchestrator notice row and
-  the `[operator nudge]` row inside the subagent.
+  the `[operator nudge]` row inside the subagent — enforced by
+  `tests/unit/tui/chat/test_transcript.py` and
+  `tests/integration/test_nudge_e2e.py`.
 - The evidence viewer is read-only and renders control bytes as pictures;
   raw never means "unmasked secrets" on any other chat surface.
 

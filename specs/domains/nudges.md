@@ -13,38 +13,22 @@ The operator's steering of a **running** delegation: a mid-flight instruction th
 
 ## Core Types
 
-```python
-NUDGE_PREFIX: Final[str] = "[operator nudge]"
-UNDELIVERED_NUDGE_PREFIX: Final[str] = "[undelivered operator nudge]"
-
-class DelegationRecord(BaseModel):     # one live or finished task() delegation
-    tool_call_id: str                  # registry key (the L0 task call id)
-    correlation_id: str                # the operator's nudge key ("task-<hex12>")
-    subagent: str
-    description: str                   # projected delegation description
-    seq: int                           # 1-based ordinal within the subagent
-    status: Literal["running", "completed", "failed"]
-    started_at: datetime               # UTC
-    finished_at: datetime | None = None
-    # label = "<subagent> #<seq>"; is_running = status == "running"
-
-class DelegationRegistry:              # in-memory ledger
-    lifecycle_lock: asyncio.Lock       # serializes a nudge's check → journal
-                                       # → put against the delegation's exit
-                                       # drain + complete
-    def start(tool_call_id, correlation_id, subagent, description) -> DelegationRecord
-    def get(correlation_id) -> DelegationRecord | None
-    def get_by_tool_call(tool_call_id) -> DelegationRecord | None
-    def complete(correlation_id, outcome) -> DelegationRecord | None   # None = unknown
-
-class NudgeInbox:                       # session-global, keyed by correlation_id
-    def put(correlation_id, text) -> None       # text already projected
-    def drain(correlation_id) -> list[str]      # atomic pop of the whole queue
-    def pending(correlation_id) -> tuple[str, ...]
-
-class NudgeMiddleware(AgentMiddleware):  # on every subagent (module + generalist)
-    async def abefore_model(state, runtime) -> dict | None
-```
+Constants: `NUDGE_PREFIX = "[operator nudge]"`,
+`UNDELIVERED_NUDGE_PREFIX = "[undelivered operator nudge]"`. A
+`DelegationRecord` (one live or finished `task()` delegation) carries
+`tool_call_id` (registry key), `correlation_id` (the operator's nudge key,
+`"task-<hex12>"`), `subagent`, projected `description`, `seq` (1-based
+ordinal within the subagent), `status` (running|completed|failed),
+`started_at`/`finished_at`; `label = "<subagent> #<seq>"`. The
+`DelegationRegistry` (in-memory ledger) exposes `lifecycle_lock`
+(serializes a nudge's check → journal → put against the delegation's exit
+drain + complete), `start`, `get`, `get_by_tool_call`, `complete`. The
+`NudgeInbox` (session-global, keyed by correlation_id) exposes `put`
+(text already projected), `drain` (atomic pop of the whole queue),
+`pending`. `NudgeMiddleware(AgentMiddleware)` — on every subagent (module
++ generalist) — implements `abefore_model`. Field/method surface pinned by
+`TestDelegationRegistry`, `TestNudgeInbox` and `TestNudgeMiddleware`
+(`tests/unit/core/test_nudges.py`).
 
 ## Flow
 
@@ -95,18 +79,23 @@ exit: CorrelationMiddleware around the awaited task()
        follow-up delegation
 ```
 
+Enforced by `TestSessionNudgeSubagent`, `TestCorrelationMiddlewareLedger`,
+`TestCorrelationMiddlewareUndeliveredNudges`, `TestEnqueueNotification` and
+`TestSessionWiring` (`tests/unit/core/test_nudges.py`) plus the end-to-end
+scenario `tests/integration/test_nudge_e2e.py`.
+
 The lock is the race guarantee: a nudge being placed (check → journal → put, under the lock) either lands before the exit drain and is named undelivered, or finds the record finished and is refused — never orphaned in a finished delegation's inbox.
 
 ## Invariants
 
-- A nudge may never land in a dead inbox: an unknown or already finished delegation raises `ValueError` **before** anything is journaled or queued.
+- A nudge may never land in a dead inbox: an unknown or already finished delegation raises `ValueError` **before** anything is journaled or queued — enforced by `TestSessionNudgeSubagent`.
 - Journal-first: the `SubagentNudged` event is appended before the text enters the inbox — the audit trail never depends on the in-memory mailbox.
-- The check, the journal append and the inbox put are one critical section (the registry's `lifecycle_lock`), the same lock the delegation exit takes around its drain + complete: a delegation cannot finish in between.
-- A journaled nudge is always either delivered (drained by the subagent's next model call) or reported undelivered with the delegation result — never silently dropped.
-- The inbox is **not a storage engine** (arch §2.2): it only carries the projected text between the operator action and the next model call; `drain` pops the whole queue atomically.
+- The check, the journal append and the inbox put are one critical section (the registry's `lifecycle_lock`), the same lock the delegation exit takes around its drain + complete: a delegation cannot finish in between (D47) — enforced by `TestCorrelationMiddlewareLedger`.
+- A journaled nudge is always either delivered (drained by the subagent's next model call) or reported undelivered with the delegation result — never silently dropped — enforced by `TestCorrelationMiddlewareUndeliveredNudges`.
+- The inbox is **not a storage engine** (arch §2.2): it only carries the projected text between the operator action and the next model call; `drain` pops the whole queue atomically — enforced by `TestNudgeInbox`.
 - There is no `nudge_subagent` tool: the nudge path is an operator contour only (the TUI/chat seam); the model cannot nudge.
 - Nudge text is a trusted operator stream (D25): projected with masking/budget/normalization but without the untrusted wrapper; the journal digest and the injected `HumanMessage` carry that projection.
-- The injected messages carry the `[operator nudge]` prefix — the model can tell an operator nudge apart from the delegation description and from tool output.
+- The injected messages carry the `[operator nudge]` prefix — the model can tell an operator nudge apart from the delegation description and from tool output — enforced by `TestNudgeMiddleware`.
 - A delegation paused at a HITL gate stays `running`; the L0 replay through the same tool call id is the same delegation (idempotent `start`, ordinal does not advance).
 - The injection hook is async-only (`abefore_model`); swarmy agents run asynchronously.
 

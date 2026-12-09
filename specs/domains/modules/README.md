@@ -21,21 +21,22 @@ The subagent module contract — the platform's primary extension mechanism. A m
 class AgentModuleManifest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    name: str                                    # required, non-empty
-    description: str                             # required; ≤ 400 chars after
-                                                 # normalization (MAX_DESCRIPTION_CHARS)
-    model: str | None = None                     # "provider:model" override; absent
-                                                 # key inherits the orchestrator model
+    name: str
+    description: str
+    model: str | None = None
     mode: Literal["isolated", "fork"] = "isolated"
-    interrupt_on: dict[str, bool] = Field(default_factory=dict)   # add-only gates
-    events: list[str] = Field(default_factory=list)               # vs EventRegistry
-    platform_tools: list[str] = Field(default_factory=list)       # opt-in (AD-15)
+    interrupt_on: dict[str, bool] = Field(default_factory=dict)
+    events: list[str] = Field(default_factory=list)
+    platform_tools: list[str] = Field(default_factory=list)
     guardrails: str = "./guardrails.yaml"
-    result: str | None = None                    # "<module>/tools/result.py:ClassName"
+    result: str | None = None
 ```
 
-- `description` normalization (`normalize_description`): control characters (including newlines) become spaces, whitespace runs collapse, embedded §6.8 untrusted markers are defused (`[defused:…]`); an over-length description is a **validation error**, never a silent truncation — the model-facing cap bounds a module author's reach into the orchestrator's trusted instruction block.
+The field semantics (enforced by `tests/unit/modules/test_manifest.py`):
+
+- `description` normalization (`normalize_description`): control characters (including newlines) become spaces, whitespace runs collapse, embedded §6.8 untrusted markers are defused (`[defused:…]`); an over-length description (≤ 400 chars after normalization, `MAX_DESCRIPTION_CHARS`) is a **validation error**, never a silent truncation — the model-facing cap bounds a module author's reach into the orchestrator's trusted instruction block.
 - `result` shape: `^(?P<module_name>[A-Za-z0-9][A-Za-z0-9_-]*)/tools/result\.py:(?P<class_name>[A-Za-z_][A-Za-z0-9_]*)$` — only the shape is validated in the manifest; the loader imports the pydantic class and passes it to L0 as `response_format`.
+- `interrupt_on` is add-only (see step 17 below); `events` is checked against the `EventRegistry`; `platform_tools` is the opt-in set (AD-15).
 - `tools/` and `skills/` are deliberately **not** frontmatter fields — the loader attaches those folders automatically.
 - `LoadProblem(source, message)` renders as `"<source>: <message>"`; `ModuleLoadError(problems)` carries every problem of every module in one error: `module loading failed, N problem(s): …`.
 - `LoadedModule` — manifest, system prompt, path, `source` (`"builtin"` or `"module:<dir>"`), own tool functions, `ModuleGuardrails | None`, the assembled `subagent` dict. `VirtualAgent` — the same minus path, `source`, tools and `guardrails` (platform-defined: manifest, system_prompt and the `subagent` dict only).
@@ -43,7 +44,7 @@ class AgentModuleManifest(BaseModel):
 
 ## Flow
 
-`ModuleLoader.load()` — one run, in order:
+`ModuleLoader.load()` — one run, in order (enforced by `tests/unit/modules/test_loader.py`):
 
 ```
 load()
@@ -63,7 +64,10 @@ load()
   └─ ModuleRegistry.register(...) + register_virtual(generalist)
 ```
 
-`_load_module` per directory, in code order:
+`_load_module` per directory, in code order (the 18-step chain; the
+platform-tool half of each step is owned by
+`Session._module_platform_toolset`, see
+[../session/README.md](../session/README.md)):
 
 ```
 1  parse AGENT.md            frontmatter → manifest, body → system prompt
@@ -133,18 +137,18 @@ Registry lifecycle: `EventRegistry.reset()` at every `load()` start; tool regist
 
 ## Invariants
 
-- Every problem of every module is collected into **one** `ModuleLoadError`; a problem in one module never stops collecting the problems of the others.
-- The abort path registers nothing: no tools, no event models, no subagents survive a failed load.
+- Every problem of every module is collected into **one** `ModuleLoadError`; a problem in one module never stops collecting the problems of the others — enforced by `tests/unit/modules/test_loader.py`.
+- The abort path registers nothing: no tools, no event models, no subagents survive a failed load — enforced by the deferred-flush tests (`tests/unit/modules/test_loader.py`).
 - A user module cannot shadow a built-in module (AD-4) and cannot shadow the platform `generalist` — both are fail-fast collisions.
 - Module tool code is imported in-process under generated `sys.modules` names; it is never placed on `sys.path`.
-- Module tools reach the target only through the platform HTTP contour; the AST deny-list (imports + call shapes) is the deterministic enforcement point of that rule.
+- Module tools reach the target only through the platform HTTP contour; the AST deny-list (imports + call shapes) is the deterministic enforcement point of that rule — enforced by the deny-list tests (`tests/unit/modules/test_loader.py`).
 - A module tool without a declared risk class defaults to `destructive` — the most gated class — so a forgotten declaration fails toward operator approval, never toward silent execution.
 - Reserved platform prefixes (`memory_`, `event_`, `session_`) are forbidden in module tool names; tool-name collisions across modules fail at flush time.
-- Declared events must be registered in the `EventRegistry`; platform-only audit types can be neither declared nor emitted by a module.
-- `interrupt_on` is add-only: the manifest may gate a tool the strictness profile leaves passive, but never un-gate a profile-gated tool (operator primacy).
-- A `mode: fork` module carries no `skills/` (a fork inherits the orchestrator's skills; the directory would be a silent no-op).
-- A module's `emit_event` is bound to exactly its declared event types (`allowed_types`) with `source_detail=<module name>` — the runtime cannot emit outside the declaration.
-- The description cap (400 chars after normalization) is a validation error, not a truncation.
+- Declared events must be registered in the `EventRegistry`; platform-only audit types can be neither declared nor emitted by a module — enforced by `tests/unit/events/test_emit.py` and the loader's event tests.
+- `interrupt_on` is add-only: the manifest may gate a tool the strictness profile leaves passive, but never un-gate a profile-gated tool (operator primacy) — enforced by `tests/unit/modules/test_loader.py`.
+- A `mode: fork` module carries no `skills/` (a fork inherits the orchestrator's skills; the directory would be a silent no-op) — enforced by the fork+skills tests.
+- A module's `emit_event` is bound to exactly its declared event types (`allowed_types`) with `source_detail=<module name>` — the runtime cannot emit outside the declaration — enforced by `tests/unit/events/test_emit.py`.
+- The description cap (400 chars after normalization) is a validation error, not a truncation — enforced by `tests/unit/modules/test_manifest.py`.
 
 ## Configuration
 

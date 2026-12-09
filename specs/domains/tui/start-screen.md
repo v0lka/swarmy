@@ -20,6 +20,10 @@ existing-session dialog the CLI runs before composing a session.
 
 ## Behavior
 
+Surface behavior is pinned by `tests/unit/tui/test_welcome.py` and the
+start-screen scenarios in `tests/unit/test_cli_full.py` (no-argument
+start, D49 dialog continue/anew/cancel, no-terminal guard).
+
 ### SwarmyHome — the start menu
 
 A Textual app of its own (`App[Path | None]`), run **before** the console;
@@ -42,13 +46,12 @@ help — `--help` is the only way to print the argparse reference.
 - **Exit** (and `ctrl+q`) end the app with `None` — process exit 0.
 
 `LogoWidget` renders `resources/logo.ascii` as a per-glyph Rich `Text` —
-the "swarm of particles" effect: a 5 fps timer (`LOGO_FRAME_SECONDS =
-0.2`) re-rolls every glyph's shade of red within ±10 % of the base red
-`(224, 32, 32)` (21 cached shades, 0.90–1.10) and moves a random
-twentieth of the glyphs one cell in a random direction; the previous
-movers return home at the start of the next frame, and a glyph never
-lands on another glyph's cell. The `CenterMiddle` container centers the
-content-sized block.
+the "swarm of particles" effect: a ~5 fps timer re-rolls every glyph's
+shade of red within ±10 % of the base red and moves a random twentieth of
+the glyphs one cell in a random direction (the previous movers return
+home at the start of the next frame; glyphs never overlap). The
+`CenterMiddle` container centers the content-sized block. Exact constants
+(frame seconds, shade count) live in `src/swarmy/tui/welcome.py`.
 
 ### ConfigPickerScreen — the "new scan" dialog
 
@@ -80,13 +83,10 @@ scroll it.
 When a fresh start finds a session database already in the session
 folder, the CLI runs `ask_existing_session(session_dir, archive=…)` —
 `ExistingSessionApp`, a one-screen app whose default screen is the
-`ExistingSessionScreen` modal. The choice:
-
-```python
-class ExistingSessionChoice(StrEnum):
-    RESUME = "resume"    # continue the existing session (the --resume path)
-    ANEW = "anew"        # start a new session in the same folder
-```
+`ExistingSessionScreen` modal. The choice is
+`ExistingSessionChoice.RESUME` ("continue the existing session" — the
+`--resume` path) or `ExistingSessionChoice.ANEW` ("start a new session
+in the same folder"):
 
 - Buttons: `Continue existing session` (primary) / `Start session anew`
   (warning); keys `1` → continue, `2` → anew, `escape` / `ctrl+q` →
@@ -125,7 +125,10 @@ the CLI reports it through the fail-fast path without a traceback.
 - The start-screen apps import nothing from `swarmy.core` — only Textual,
   Rich and `tui.theme` — so the menu can run **before any config is
   resolved** and before the L0 stack is even imported (the CLI's lazy
-  imports keep `main` with no arguments L0-free; a guard test pins it).
+  imports keep `main` with no arguments L0-free) — enforced by
+  `test_cli_help_and_bare_start_pull_no_textual_or_l0`
+  (`tests/unit/test_cli.py`) and `test_tui_imports_pull_no_core_or_l0`
+  (`tests/unit/tui/test_state.py`).
 - Config resolution stays in the CLI: the start screen returns a path and
   resolves nothing, so `swarmy.tui` stays inside its import boundary
   (the TUI never imports `core.config`).
@@ -133,10 +136,11 @@ the CLI reports it through the fail-fast path without a traceback.
   apps driven by the CLI, not screens of `SwarmyTui` — the console is
   composed only for an already-open session.
 - The theme is `swarmy-dark` on every surface (`register_swarmy_theme` in
-  each app's constructor — registration precedes the assignment).
+  each app's constructor — registration precedes the assignment) —
+  enforced by `tests/unit/tui/test_theme.py`.
 - The existing-session dialog never deletes: "start anew" is a rename to
   a timestamped sibling, decided by the CLI only after the operator
-  confirmed.
+  confirmed — enforced by the D49 scenarios (`tests/unit/test_cli_full.py`).
 - Every menu surface answers both the mouse and the keyboard (digits
   1–3, ↑/↓ + enter, escape/cancel).
 

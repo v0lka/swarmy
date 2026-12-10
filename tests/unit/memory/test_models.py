@@ -149,3 +149,22 @@ def test_finding_type_race_round_trips_through_models() -> None:
         finding_id=1, finding_type=FindingType.RACE, endpoint_ref=None, evidence_refs=[]
     )
     assert payload.finding_type is FindingType.RACE
+
+
+def test_finding_type_stored_xss_round_trips_through_models() -> None:
+    """Open-set value (D52 precedent): ``stored_xss`` is accepted by the models."""
+    from swarmy.events.models import FindingCandidatePayload
+
+    assert FindingType.STORED_XSS == "stored_xss"
+    draft = FindingDraft(
+        type="stored_xss",
+        severity=Severity.HIGH,
+        title="Stored XSS in a comment",
+        description="payload persisted and served back",
+        created_by="stored-xss-detector",
+    )
+    assert draft.type is FindingType.STORED_XSS
+    payload = FindingCandidatePayload(
+        finding_id=1, finding_type=FindingType.STORED_XSS, endpoint_ref=None, evidence_refs=[]
+    )
+    assert payload.finding_type is FindingType.STORED_XSS

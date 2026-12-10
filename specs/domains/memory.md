@@ -28,7 +28,7 @@ migration list.
 
 The value enums (pinned by `tests/unit/memory/test_models.py`):
 `Severity` = critical|high|medium|low|info; `FindingStatus` =
-candidate|verified|rejected; `FindingType` = xss|sqli|auth|race;
+candidate|verified|rejected; `FindingType` = xss|stored_xss|sqli|auth|race;
 `EvidenceKind` = http_request_response, plus `screenshot`/`har`/`grpc_file`
 reserved for phase 2 (D20).
 

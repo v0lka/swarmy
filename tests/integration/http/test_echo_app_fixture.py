@@ -150,6 +150,45 @@ async def test_form_mode_parses_urlencoded_fields(echo_server: EchoServer) -> No
     assert response.json() == {"fields": {"user": "alice", "action": "scan"}}
 
 
+async def test_comment_mode_stores_and_renders(
+    echo_server: EchoServer, spawn_echo_server: SpawnServer
+) -> None:
+    """Store→render mode: POST /comment, then GET /comments renders the text."""
+    async with httpx.AsyncClient() as http:
+        posted = await http.post(echo_server.url("/comment"), data={"text": "hello world"})
+        missing = await http.post(echo_server.url("/comment"), data={})
+        rendered = await http.get(echo_server.url("/comments"))
+    assert posted.status_code == 200
+    assert posted.json() == {"stored": "hello world", "total": 1}
+    assert missing.status_code == 400  # the required 'text' form field is absent
+    assert rendered.status_code == 200
+    assert rendered.headers["content-type"].startswith("text/html")
+    assert "<li>hello world</li>" in rendered.text
+    # the root middleware covers the new mode automatically: all three
+    # arrivals (both POSTs and the GET) were recorded server-side
+    assert echo_server.log.count == 3
+    # per-server storage: a second fixture server has its own (empty) list
+    second = await spawn_echo_server()
+    async with httpx.AsyncClient() as http:
+        other = await http.get(second.url("/comments"))
+    assert other.status_code == 200
+    assert "<li>" not in other.text
+
+
+async def test_comment_mode_escapes_with_esc_query(echo_server: EchoServer) -> None:
+    """Store→render mode: GET /comments?esc=1 html-escapes special characters."""
+    payload = '<b>&"x"</b>'
+    async with httpx.AsyncClient() as http:
+        await http.post(echo_server.url("/comment"), data={"text": payload})
+        raw = await http.get(echo_server.url("/comments"))
+        escaped = await http.get(echo_server.url("/comments"), params={"esc": "1"})
+    assert raw.status_code == 200
+    assert f"<li>{payload}</li>" in raw.text  # the vulnerable branch renders verbatim
+    assert escaped.status_code == 200
+    assert f"<li>{payload}</li>" not in escaped.text
+    assert "<li>&lt;b&gt;&amp;&quot;x&quot;&lt;/b&gt;</li>" in escaped.text
+
+
 async def test_sitemap_mode_lists_endpoints(echo_server: EchoServer) -> None:
     """Sitemap mode: /sitemap.xml is served as XML listing the endpoints."""
     async with httpx.AsyncClient() as http:
@@ -158,6 +197,8 @@ async def test_sitemap_mode_lists_endpoints(echo_server: EchoServer) -> None:
     assert response.headers["content-type"].startswith("application/xml")
     assert "<urlset" in response.text
     assert "/redirect/out" in response.text
+    assert "/comment</loc>" in response.text
+    assert "/comments</loc>" in response.text
 
 
 async def test_robots_mode_disallows_private(echo_server: EchoServer) -> None:

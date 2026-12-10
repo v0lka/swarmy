@@ -322,8 +322,8 @@ def make_memory_tools(
         ``FindingCandidate``.
 
         Args:
-            type: finding category — one of ``xss``, ``sqli``, ``auth`` or
-                ``race`` (the ``FindingType`` enum is the source of truth).
+            type: finding category — one of ``xss``, ``stored_xss``, ``sqli``,
+                ``auth`` or ``race`` (the ``FindingType`` enum is the source of truth).
             severity: one of ``critical``, ``high``, ``medium``, ``low``,
                 ``info`` — mandatory for every finding.
             title: short human-readable headline.

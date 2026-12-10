@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from typing import TYPE_CHECKING
+from urllib.parse import parse_qsl
 
 import pytest
 from tests.helpers.module_tools import AGENTS_DIR, load_tool_file
@@ -77,6 +78,57 @@ class TestMarkers:
         """Invalid URLs and empty parameter names return the input unchanged."""
         assert marker.build_probe_url("not-a-url", "q", "m1") == "not-a-url"
         assert marker.build_probe_url("http://h/p", "", "m1") == "http://h/p"
+
+
+class TestFormBody:
+    """build_form_body: urlencoded POST bodies for http_post probes."""
+
+    def test_parser_syntax_characters_are_percent_encoded(self) -> None:
+        """Quotes, angle brackets, ampersand, percent and equals arrive escaped.
+
+        These are exactly the bytes a form parser treats as field syntax —
+        unencoded they would split or truncate the payload (the gap the
+        tool closes for reflected-body verification).
+        """
+        assert marker.build_form_body({"q": "\"<>&%"}) == "q=%22%3C%3E%26%25"
+        assert marker.build_form_body({"a&b": "c=d"}) == "a%26b=c%3Dd"
+
+    def test_field_order_is_insertion_order(self) -> None:
+        """Fields keep the mapping's insertion order — never sorted."""
+        assert marker.build_form_body({"b": "2", "a": "1"}) == "b=2&a=1"
+        assert marker.build_form_body({"z": "0", "a": "1", "m": "2"}) == "z=0&a=1&m=2"
+
+    def test_space_plus_and_non_ascii_bytes(self) -> None:
+        """Space becomes ``+``, plus is escaped, non-ASCII as UTF-8 escapes."""
+        assert marker.build_form_body({"q": "a b"}) == "q=a+b"
+        assert marker.build_form_body({"plus": "a+b"}) == "plus=a%2Bb"
+        assert marker.build_form_body({"q": "é"}) == "q=%C3%A9"
+
+    def test_tilde_is_percent_encoded_not_quote_plus_compatible(self) -> None:
+        """``~`` is escaped: not in the WHATWG serializer's safe set.
+
+        ``urllib.parse.quote_plus`` keeps ``~`` literal (its always-safe
+        set); the form serializer's safe set is only ``*-._`` plus ASCII
+        alphanumerics, so the encoder emits ``%7E`` — the one deliberate
+        byte where it diverges from the stdlib (both decode identically).
+        """
+        assert marker.build_form_body({"where": "~here"}) == "where=%7Ehere"
+
+    def test_empty_mapping_and_empty_value(self) -> None:
+        """No fields → empty body; an empty value keeps its name pair."""
+        assert marker.build_form_body({}) == ""
+        assert marker.build_form_body({"name": ""}) == "name="
+
+    def test_body_round_trips_through_the_stdlib_parser(self) -> None:
+        """The stdlib form parser recovers exactly the original fields, in order."""
+        fields = {
+            "username": "swx3f9a",
+            "comment": '"<swx> & more=100%',
+            "q": "a b+é",
+            "tilde": "~",
+        }
+        body = marker.build_form_body(fields)
+        assert parse_qsl(body, keep_blank_values=True) == list(fields.items())
 
 
 class TestPayloadPlans:

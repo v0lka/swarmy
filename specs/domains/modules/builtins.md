@@ -7,7 +7,7 @@ The three shipped reference implementations of the module contract (`agents/craw
 ## Key Files
 
 - `agents/crawler/AGENT.md`, `agents/crawler/tools/parsers.py`, `agents/crawler/guardrails.yaml` — the passive recon module.
-- `agents/xss-detector/AGENT.md`, `agents/xss-detector/tools/marker.py`, `agents/xss-detector/tools/reflection.py`, `agents/xss-detector/guardrails.yaml` — the reflected-XSS detector.
+- `agents/xss-detector/AGENT.md`, `agents/xss-detector/tools/marker.py`, `agents/xss-detector/tools/reflection.py`, `agents/xss-detector/guardrails.yaml` — the reflected/stored-XSS detector.
 - `agents/race-detector/AGENT.md`, `agents/race-detector/tools/diff.py` — the race-condition detector (no `guardrails.yaml`).
 - `src/swarmy/modules/generalist.py` — the virtual generalist constants and `generalist_manifest`.
 
@@ -32,14 +32,14 @@ events:
 - **Guardrails** (`guardrails.yaml`): one rule, `max-crawl-depth` — `applies_to: ["http_get"]`, condition `url_matches: "^https?://[^/]+(?:/[^/?#]+){6,}"`, `action: block`: the agent-side shallow-crawl politeness is backed by a deterministic deny.
 - **Method**: robots.txt → sitemaps → linked pages (≤ 5 path segments) → forms, recording `(host, method, path)` endpoint rows with `query`/`body` parameter locations.
 
-### xss-detector — reflected XSS
+### xss-detector — reflected and stored XSS
 
 Manifest (verbatim frontmatter):
 
 ```yaml
 ---
 name: xss-detector
-description: Reflected XSS detector. Probes in-scope endpoint parameters with unique inert markers, classifies reflection contexts, verifies with safe (non-executing) payloads and records justified finding candidates into shared memory. Also verifies existing candidates and consolidates verified findings into the attack tree.
+description: Reflected and stored XSS detector. Probes in-scope endpoint parameters with unique inert markers, classifies reflection contexts, verifies with safe (non-executing) payloads and records justified candidates into shared memory. For stored XSS it plants markers via POST, sweeps render pages and verifies persisted reflections independently; also re-verifies candidates and builds attack trees.
 events:
   - FindingCandidate
 interrupt_on:
@@ -47,12 +47,15 @@ interrupt_on:
 ---
 ```
 
-- **Tools** (all `swarmy_risk_class = passive`, no network, no storage): `make_marker`, `build_probe_url`, `plan_payloads` (`tools/marker.py`); `analyze_reflection`, `safe_payload_report` (`tools/reflection.py`). The only gated call is the platform `http_post` — the manifest's add-only gate, needed because body-parameter verification is a network-write call.
+- **Tools** (all `swarmy_risk_class = passive`, no network, no storage): `make_marker`, `build_probe_url`, `build_form_body`, `plan_payloads` (`tools/marker.py`); `analyze_reflection`, `safe_payload_report` (`tools/reflection.py`). `build_form_body` produces the percent-encoded `application/x-www-form-urlencoded` body for the stored flow's POSTs. The only gated call is the platform `http_post` — the manifest's add-only gate, needed because body-parameter verification and stored-marker/payload planting are network-write calls.
 - **Events**: `FindingCandidate` declared; published by the platform `memory_save_finding` wrapper, never emitted by hand.
 - **Guardrails** (`guardrails.yaml`), both `applies_to: ["http_get", "http_post"]`, `action: block`, `severity: high`:
   - `no-true-constructions` — `any_param_matches` over SQLi-style TRUE probes (out of the module's mandate, target-state risk);
   - `no-executing-payloads` — `any_param_matches` over script tags, `javascript:` URIs, inline event handlers, `alert`/`eval`, DOM/network access: reflection is proven with inert context-breaking payloads only.
-- **Method**: mark a parameter with a session-unique token → analyze the reflection context (`html_text`, `inside_tag`, `attribute_value`, `script_code`, `comment`) → verify with `plan_payloads`' safe payloads → record via `memory_save_finding` (`type: "xss"`, evidence refs from the http tools). Re-verification (RD-5) repeats the probe independently and settles the outcome with `update_finding_status`; verified findings consolidate into the attack tree via three `memory_link_attack_node` calls (precondition → finding → goal).
+- **Method (reflected)**: mark a parameter with a session-unique token → analyze the reflection context (`html_text`, `inside_tag`, `attribute_value`, `script_code`, `comment`) → verify with `plan_payloads`' safe payloads → record via `memory_save_finding` (`type: "xss"`, evidence refs from the http tools).
+- **Method (stored)**: pick a submission endpoint with a `location: body` parameter → plant a session-unique marker via `build_form_body` + the gated `http_post` → record the campaign as a memory fact (`memory_add_fact` with `subject: "endpoint:<submit id>"`, `predicate: "xss-marker-planted"`, `obj` = the marker, `tags: ["xss-stored"]` — the campaign channel every later sweep finds by) → sweep render candidates with `http_get` + `analyze_reflection` (marker in a GET body after the submit means persisted; marker only in the POST response itself is plain reflection, handled by the reflected method) → verify with a safe payload planted through the same channel and checked on the re-swept render with `safe_payload_report` → record via `memory_save_finding` (`type: "stored_xss"`, severity `high`, `endpoint_ref` = the render endpoint, `evidence_refs` = the submit + render requests). A marker that never renders anywhere is not a finding.
+- **Re-verification (RD-5)**: repeat the probe independently — for a stored candidate, plant a **fresh marker** through the submit endpoint of its reproduction chain — and settle the outcome with `update_finding_status` (`verified`/`rejected` with a reason; a chain that reproduces only with the originally planted value is not re-verified).
+- **Attack-tree consolidation**: verified findings consolidate via three `memory_link_attack_node` calls (precondition → finding → goal); for a stored finding the precondition node is the **persisted** attacker input, not a request parameter.
 
 ### race-detector — race conditions
 

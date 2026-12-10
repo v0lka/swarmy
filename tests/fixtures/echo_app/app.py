@@ -3,7 +3,9 @@
 One configurable server whose behavior modes the F2 integration scenarios
 need (roadmap T2.4.2): parameter echo/reflection for detectors, redirect
 chains inside and outside the session scope, large bodies, slow endpoints
-for timeout tests, form handling, sitemap and robots.txt.
+for timeout tests, form handling, a store→render comment mode (comments
+stored by ``POST /comment`` and rendered by ``GET /comments`` — raw by
+default, html-escaped with ``?esc=1``), sitemap and robots.txt.
 
 The module is loaded by ``tests/integration/conftest.py`` through
 ``importlib`` from this exact file path (dev-group dependency — ``aiohttp``
@@ -21,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from html import escape as html_escape
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from aiohttp import web
@@ -49,6 +52,8 @@ _SITEMAP_XML: Final[str] = """<?xml version="1.0" encoding="UTF-8"?>
   <url><loc>/{base_path}/header</loc></url>
   <url><loc>/{base_path}/body</loc></url>
   <url><loc>/{base_path}/form</loc></url>
+  <url><loc>/{base_path}/comment</loc></url>
+  <url><loc>/{base_path}/comments</loc></url>
   <url><loc>/{base_path}/redirect</loc></url>
   <url><loc>/{base_path}/redirect/out</loc></url>
   <url><loc>/{base_path}/large</loc></url>
@@ -253,6 +258,41 @@ def create_app(log: RequestLog) -> web.Application:
         log.record(request)
         return await handler(request)
 
+    # Store→render mode state: one list per app instance — every spawned
+    # server gets its own create_app call, so stored comments never leak
+    # between fixture servers (parallel/parametrized runs stay isolated).
+    comments: list[str] = []
+
+    async def _store_comment(request: web.Request) -> web.Response:
+        """``POST /comment`` — appends the ``text`` form field to the list.
+
+        The store half of the store→render mode: urlencoded form field
+        ``text`` (single value; empty or missing → 400, mirroring the
+        redirect-out mode's required-parameter contract).
+        """
+        data = await request.post()
+        text = data.get("text")
+        if not isinstance(text, str) or not text:
+            raise web.HTTPBadRequest(text="the 'text' form field is required\n")
+        comments.append(text)
+        return web.json_response({"stored": text, "total": len(comments)})
+
+    async def _render_comments(request: web.Request) -> web.Response:
+        """``GET /comments[?esc=1]`` — renders stored comments as ``<li>``.
+
+        The render half, in the stored-XSS shape: the default branch
+        interpolates each stored text into the page **without** escaping
+        (the vulnerable branch a detector must flag), while ``?esc=1``
+        html-escapes every value (the protected branch it must clear).
+        """
+        escaped = request.query.get("esc") == "1"
+        body = (
+            "<ul>\n"
+            + "".join(f"<li>{html_escape(text) if escaped else text}</li>\n" for text in comments)
+            + "</ul>\n"
+        )
+        return web.Response(text=body, content_type="text/html")
+
     app = web.Application(middlewares=[_logging_middleware])
     app.router.add_get("/", _index)
     app.router.add_route("*", "/echo", _echo)
@@ -260,6 +300,8 @@ def create_app(log: RequestLog) -> web.Application:
     app.router.add_route("*", "/header", _reflect_header)
     app.router.add_post("/body", _reflect_body)
     app.router.add_post("/form", _form)
+    app.router.add_post("/comment", _store_comment)
+    app.router.add_get("/comments", _render_comments)
     app.router.add_get("/redirect", _redirect_chain)
     app.router.add_get("/redirect/out", _redirect_out)
     app.router.add_get("/large", _large)

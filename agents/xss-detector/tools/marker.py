@@ -1,6 +1,7 @@
 """Marker tools of the built-in ``xss-detector`` module (arch §8.7, T5.2.1).
 
-Session-unique reflection markers and the *safe* (non-executing) payload
+Session-unique reflection markers, the ``application/x-www-form-urlencoded``
+body builder for POST probes, and the *safe* (non-executing) payload
 sets the detector verifies reflections with. Everything here is inert local
 computation (``swarmy_risk_class = "passive"``, AD-7): no network, no
 storage — the probe requests themselves run through the platform ``http_*``
@@ -41,6 +42,17 @@ _CONTEXTS: Final[tuple[str, ...]] = (
 
 _QUERY_RE: Final[re.Pattern[str]] = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
+#: Bytes the ``application/x-www-form-urlencoded`` serializer leaves literal
+#: (WHATWG HTML spec, "url-encoded form data" serializer: ASCII alphanumerics
+#: and ``*-._``). A space is additionally encoded as ``+``; every other
+#: UTF-8 byte becomes an uppercase ``%XX`` escape. Hand-rolled byte encoder:
+#: ``urllib.parse`` would provide this, but ``urllib`` is a forbidden network
+#: root for module tool files (loader AST scan, arch §8.5) — the import ban
+#: is root-wide, so the offline ``urllib.parse`` module is out too.
+_FORM_SAFE_BYTES: Final[frozenset[int]] = frozenset(
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789*-._"
+)
+
 
 class PayloadPlan(BaseModel):
     """Safe payloads for one reflection context (tool result)."""
@@ -79,7 +91,8 @@ def build_probe_url(url: str, param: str, value: str) -> str:
     exists in ``url``'s query string its value is replaced, otherwise the
     pair is appended. Fragment and existing other parameters are preserved.
     Non-query injection points (body fields) are probed with the platform
-    ``http_post`` tool instead — pass the payload as its ``body``.
+    ``http_post`` tool instead — build the body with `build_form_body` and
+    pass the result as its ``body``.
 
     Args:
         url: absolute target URL, e.g. ``http://host:port/query``.
@@ -115,6 +128,59 @@ def build_probe_url(url: str, param: str, value: str) -> str:
         rebuilt.append(f"{param}={value}")
     probe = f"{base}?{'&'.join(rebuilt)}"
     return f"{probe}#{fragment}" if fragment else probe
+
+
+def _percent_encode(text: str) -> str:
+    """Percent-encode one form component (a field name or value).
+
+    The WHATWG "url-encoded form data" serializer, byte for byte: space
+    becomes ``+``, the serializer's safe bytes stay literal, every other
+    UTF-8 byte becomes an uppercase ``%XX`` escape. Deliberate divergence
+    from ``urllib.parse.quote_plus``: the stdlib keeps ``~`` literal (its
+    always-safe set) while this serializer escapes it as ``%7E`` — both
+    decode identically on the server side, so only the literal safe set
+    differs. Hand-rolled because ``urllib`` is a forbidden import root in
+    module tool files (loader AST scan, arch §8.5).
+    """
+    chunks: list[str] = []
+    for byte in text.encode("utf-8"):
+        if byte == 0x20:
+            chunks.append("+")
+        elif byte in _FORM_SAFE_BYTES:
+            chunks.append(chr(byte))
+        else:
+            chunks.append(f"%{byte:02X}")
+    return "".join(chunks)
+
+
+def build_form_body(fields: dict[str, str]) -> str:
+    """Build an ``application/x-www-form-urlencoded`` body from form fields.
+
+    Use this for every ``http_post`` probe of a body parameter: pass the
+    returned string as the tool's ``body`` argument, and set
+    ``Content-Type: application/x-www-form-urlencoded`` in its ``headers``
+    (``http_post`` sends the body as raw text and does not pick a
+    content type for you). Raw payloads containing ``&``, ``=``, quotes,
+    ``<``, ``>`` or ``%`` must never go into a form body unencoded: the
+    target's form parser would split them into wrong fields or truncate
+    values, so the reflected-body verification would probe something other
+    than what was planned. This tool percent-encodes every name and value
+    (space becomes ``+``), so each payload arrives whole in exactly one
+    field and the reflection analysis sees the verbatim echo.
+
+    Args:
+        fields: form field names and values, in the order they must appear
+            in the body (insertion order is preserved); e.g.
+            ``{"username": "swx3f9a", "comment": "\"<swx>"}``.
+
+    Returns:
+        The encoded body string, e.g.
+        ``username=swx3f9a&comment=%22%3Cswx%3E``; an empty string for an
+        empty ``fields`` mapping.
+    """
+    return "&".join(
+        f"{_percent_encode(name)}={_percent_encode(value)}" for name, value in fields.items()
+    )
 
 
 def plan_payloads(marker: str, context: str) -> str:
@@ -207,9 +273,11 @@ _RATIONALES: Final[dict[str, str]] = {
 # AD-7: inert local computation — passive, never HITL-gated.
 make_marker.swarmy_risk_class = RiskClass.PASSIVE
 build_probe_url.swarmy_risk_class = RiskClass.PASSIVE
+build_form_body.swarmy_risk_class = RiskClass.PASSIVE
 plan_payloads.swarmy_risk_class = RiskClass.PASSIVE
 
 __all__ = [
+    "build_form_body",
     "build_probe_url",
     "make_marker",
     "plan_payloads",

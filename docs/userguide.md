@@ -1048,7 +1048,7 @@ Entities (Pydantic v2, tables in `memory.sqlite`): `Target`, `ScopeEntry`,
   `research_status: undiscovered/probed/analyzed`, `out_of_scope`, `notes`,
   parameters `name/location(query|body|header)/type/examples`;
   dedup by `(host, method, path)`;
-- `Finding`: `type` (`xss`/`sqli`/`auth`/`race` in v0.1), `status`
+- `Finding`: `type` (`xss`/`stored_xss`/`sqli`/`auth`/`race` in v0.1), `status`
   (`candidate/verified/rejected`), **mandatory** `severity`
   (`critical/high/medium/low/info`), optional `cvss_vector`,
   `endpoint_ref`, `evidence_refs`, `title`, `description`, `reproduction[]`,
@@ -1370,7 +1370,7 @@ Every subagent gets the set below (wiring in `session.py`) — with one exceptio
 | `memory_search` | passive | `(query, entity_types?=["endpoints"\|"findings"\|"facts"\|"notes"], limit=20) → JSON array of {entity_type, id, title_snippet, score}` |
 | `memory_get` | passive | `(entity_type, id) → JSON of the entity` (types: `target`, `scope_entry`, `endpoint`, `parameter`, `finding`, `evidence`, `attack_node`, `attack_edge`, `note`, `fact`) |
 | `memory_upsert_endpoint` | passive | `(host, method, path, auth_requirements?, research_status?, out_of_scope?, notes?, parameters?) → JSON Endpoint`; dedup by `(host, method, path)`; `parameters` — `[{name, location: query\|body\|header, type?, examples?}]`; publishes `EndpointsDiscovered`/`EndpointUpdated` |
-| `memory_save_finding` | passive | `(type: xss\|sqli\|auth\|race, severity, title, description, created_by, cvss_vector?, endpoint_ref?, evidence_refs?, reproduction?) → JSON Finding` (status=candidate); publishes `FindingCandidate`; non-existent `evidence_refs` = error |
+| `memory_save_finding` | passive | `(type: xss\|stored_xss\|sqli\|auth\|race, severity, title, description, created_by, cvss_vector?, endpoint_ref?, evidence_refs?, reproduction?) → JSON Finding` (status=candidate); publishes `FindingCandidate`; non-existent `evidence_refs` = error |
 | `update_finding_status` | passive | `(finding_id, status: verified\|rejected, severity?, reason?) → JSON Finding`; the only way to change the status; publishes `FindingVerified`/`FindingRejected`. Not profile-gated in subagents; on the orchestrator graph `interactive` mode gates it as a significant fork (§7.3) |
 | `memory_link_attack_node` | passive | `(kind: precondition\|finding\|goal, title, description?, finding_ref?, edges?) → JSON AttackNode`; `edges` — `[{src, dst, kind: requires\|enables\|leads_to}]`, `src: null` or `dst: null` = the node being created; publishes `AttackTreeUpdated` (the node + one event per edge) |
 | `memory_add_fact` | passive | `(subject, predicate, obj, tags?, source?) → JSON Fact` (the triple `subject predicate object`) |
@@ -1683,23 +1683,39 @@ as a reference: `agents/crawler/`, `agents/xss-detector/`, `agents/race-detector
   mandates `http_get` only (no manifest gate, no module rule blocks the write
   methods).
 
-### 12.2. `xss-detector` — reflected XSS detector
+### 12.2. `xss-detector` — reflected and stored XSS detector
 
-- **Purpose**: proves/disproves reflected XSS with inert markers and
-  **safe** (non-executing) payloads; verifies other modules' candidates;
-  consolidates confirmed findings into the attack tree.
-- **Method**: pick an endpoint from memory → `make_marker` (a session-unique
-  token) → `build_probe_url` → `http_get` → `analyze_reflection` (contexts:
-  `html_text`, `inside_tag`, `attribute_value`, `script_code`, `comment`,
-  `unknown`) →
-  `plan_payloads` (safe context breakers) → a repeat probe →
-  `memory_save_finding` on an unescaped reflection. POST probes (body parameters)
-  — `network-write`: gated by the module's manifest gate under every profile
-  (`interrupt_on: {http_post: true}`), so they land in the HITL queue even in
-  `yolo`.
+- **Purpose**: proves/disproves reflected **and stored** XSS with inert
+  markers and **safe** (non-executing) payloads; verifies other modules'
+  candidates; consolidates confirmed findings into the attack tree.
+- **Method (reflected)**: pick an endpoint from memory → `make_marker` (a
+  session-unique token) → `build_probe_url` → `http_get` →
+  `analyze_reflection` (contexts: `html_text`, `inside_tag`,
+  `attribute_value`, `script_code`, `comment`, `unknown`) → `plan_payloads`
+  (safe context breakers) → a repeat probe → `memory_save_finding` on an
+  unescaped reflection. POST probes (body parameters) — `network-write`:
+  gated by the module's manifest gate under every profile
+  (`interrupt_on: {http_post: true}`), so they land in the HITL queue even
+  in `yolo`.
+- **Method (stored)**: one campaign, one marker, two hops — an input
+  channel that persists the value and a render page that echoes it back
+  later: pick a submission endpoint with a body parameter → plant the
+  marker via `build_form_body` (a percent-encoded form body) + the gated
+  `http_post` → record the campaign fact (`memory_add_fact`, predicate
+  `xss-marker-planted`, tags `["xss-stored"]` — later sweeps find the
+  campaign by it) → sweep the render pages with `http_get` +
+  `analyze_reflection` (marker in a GET body after the submit = persisted;
+  only in the POST response = plain reflection, the reflected method's
+  case) → plant a safe payload the same way, re-sweep and check the render
+  with `safe_payload_report` → `memory_save_finding` (`type: "stored_xss"`,
+  severity `high`, the render endpoint as `endpoint_ref`, the submit +
+  render requests as `evidence_refs`). A marker that never renders anywhere
+  is not a finding. Every planting POST is the same gated network-write —
+  expect several approvals in one campaign.
 - **Own tools** (`tools/marker.py`, `tools/reflection.py`):
-  `make_marker`, `build_probe_url`, `plan_payloads`, `analyze_reflection`,
-  `safe_payload_report` — all `passive` (purely local computations).
+  `make_marker`, `build_probe_url`, `build_form_body`, `plan_payloads`,
+  `analyze_reflection`, `safe_payload_report` — all `passive` (purely
+  local computations).
 - **Events**: `FindingCandidate`.
 - **Manifest gates**: `interrupt_on: {http_post: true}` — POST is gated
   even in `yolo`.
@@ -1709,8 +1725,12 @@ as a reference: `agents/crawler/`, `agents/xss-detector/`, `agents/race-detector
   `http_get`+`http_post`.
 - **Verification protocol**: independent reproduction of steps 2–6 (mark →
   probe → analyze → classify → verify → record), then `update_finding_status`
-  (`verified`/`rejected` with a reason).
-- **Tree protocol**: three nodes `precondition → enables → finding → leads_to → goal`.
+  (`verified`/`rejected` with a reason). A stored candidate is re-verified with
+  a **fresh marker** through the same submit → render chain — one that
+  reproduces only with the originally planted value is `rejected`.
+- **Tree protocol**: three nodes `precondition → enables → finding → leads_to →
+  goal`; for a stored finding the precondition is the **persisted** attacker
+  input, not a request parameter.
 
 ### 12.3. `race-detector` — blackbox race-condition detector
 

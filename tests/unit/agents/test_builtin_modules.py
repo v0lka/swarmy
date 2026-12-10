@@ -17,6 +17,7 @@ import pytest
 from swarmy.events.models import EVENT_TYPES
 from swarmy.guardrails.models import RiskClass
 from swarmy.modules.loader import ModuleLoader
+from swarmy.modules.manifest import MAX_DESCRIPTION_CHARS
 from swarmy.tools.registry import risk_class_of
 
 if TYPE_CHECKING:
@@ -112,13 +113,35 @@ class TestBuiltinModulesLoad:
         ]:
             assert event in EVENT_TYPES
 
+    def test_detector_description_routes_stored_xss_within_the_cap(
+        self, builtins: ModuleRegistry
+    ) -> None:
+        """The arch §8.8 routing signal covers stored XSS inside the 400 cap.
+
+        The manifest validator fails fast on over-length descriptions
+        (:data:`MAX_DESCRIPTION_CHARS`, F-9) — the loader tests above would
+        catch a breach — while this pin keeps the stored-XSS mention (the
+        routing reason the orchestrator picks the detector for persistence
+        work) from regressing.
+        """
+        description = _module(builtins, "xss-detector").manifest.description
+        assert "stored" in description.lower()
+        assert len(description) <= MAX_DESCRIPTION_CHARS
+
     def test_module_tools_have_docstrings_and_passive_risk(
         self, builtins: ModuleRegistry
     ) -> None:
         """Every tool is documented and inert (AD-7 passive default)."""
         expected_tools = {
             "crawler": {"parse_robots_txt", "parse_sitemap_xml", "extract_links", "extract_forms"},
-            "xss-detector": {"make_marker", "build_probe_url", "plan_payloads", "analyze_reflection", "safe_payload_report"},
+            "xss-detector": {
+                "make_marker",
+                "build_probe_url",
+                "build_form_body",
+                "plan_payloads",
+                "analyze_reflection",
+                "safe_payload_report",
+            },
             "race-detector": {"diff_group_responses"},
         }
         for name, tools in expected_tools.items():

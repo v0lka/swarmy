@@ -1028,7 +1028,7 @@ URL), `evidence_id` (для привязки находки), `request_id` (ко
   `research_status: undiscovered/probed/analyzed`, `out_of_scope`, `notes`,
   параметры `name/location(query|body|header)/type/examples`;
   дедуп по `(host, method, path)`;
-- `Finding`: `type` (`xss`/`sqli`/`auth`/`race` в v0.1), `status`
+- `Finding`: `type` (`xss`/`stored_xss`/`sqli`/`auth`/`race` в v0.1), `status`
   (`candidate/verified/rejected`), **обязательный** `severity`
   (`critical/high/medium/low/info`), опциональный `cvss_vector`,
   `endpoint_ref`, `evidence_refs`, `title`, `description`, `reproduction[]`,
@@ -1349,7 +1349,7 @@ class MyResult(BaseModel):
 | `memory_search` | passive | `(query, entity_types?=["endpoints"\|"findings"\|"facts"\|"notes"], limit=20) → JSON-массив {entity_type, id, title_snippet, score}` |
 | `memory_get` | passive | `(entity_type, id) → JSON сущности` (типы: `target`, `scope_entry`, `endpoint`, `parameter`, `finding`, `evidence`, `attack_node`, `attack_edge`, `note`, `fact`) |
 | `memory_upsert_endpoint` | passive | `(host, method, path, auth_requirements?, research_status?, out_of_scope?, notes?, parameters?) → JSON Endpoint`; дедуп по `(host, method, path)`; `parameters` — `[{name, location: query\|body\|header, type?, examples?}]`; публикует `EndpointsDiscovered`/`EndpointUpdated` |
-| `memory_save_finding` | passive | `(type: xss\|sqli\|auth\|race, severity, title, description, created_by, cvss_vector?, endpoint_ref?, evidence_refs?, reproduction?) → JSON Finding` (status=candidate); публикует `FindingCandidate`; несуществующие `evidence_refs` = ошибка |
+| `memory_save_finding` | passive | `(type: xss\|stored_xss\|sqli\|auth\|race, severity, title, description, created_by, cvss_vector?, endpoint_ref?, evidence_refs?, reproduction?) → JSON Finding` (status=candidate); публикует `FindingCandidate`; несуществующие `evidence_refs` = ошибка |
 | `update_finding_status` | passive | `(finding_id, status: verified\|rejected, severity?, reason?) → JSON Finding`; единственный путь смены статуса; публикует `FindingVerified`/`FindingRejected`. В субагентах профилем не гейтится; на графе оркестратора в режиме `interactive` гейтится как значимая развилка (§7.3) |
 | `memory_link_attack_node` | passive | `(kind: precondition\|finding\|goal, title, description?, finding_ref?, edges?) → JSON AttackNode`; `edges` — `[{src, dst, kind: requires\|enables\|leads_to}]`, `src: null` или `dst: null` = создаваемый узел; публикует `AttackTreeUpdated` (узел + по событию на ребро) |
 | `memory_add_fact` | passive | `(subject, predicate, obj, tags?, source?) → JSON Fact` (тройка `subject predicate object`) |
@@ -1662,22 +1662,39 @@ error: session could not be opened: module loading failed, 2 problem(s):
   предписывает только `http_get` (ни гейтов манифеста, ни правила модуля,
   блокирующего write-методы).
 
-### 12.2. `xss-detector` — детектор отражённого XSS
+### 12.2. `xss-detector` — детектор reflected и stored XSS
 
-- **Назначение**: доказывает/опровергает reflected XSS инертными маркерами и
-  **безопасными** (неисполняющимися) пейлоадами; верифицирует чужих кандидатов;
-  консолидирует подтверждённые находки в дерево атак.
-- **Метод**: выбор эндпоинта из памяти → `make_marker` (сессионно-уникальный
-  токен) → `build_probe_url` → `http_get` → `analyze_reflection` (контексты:
-  `html_text`, `inside_tag`, `attribute_value`, `script_code`, `comment`,
-  `unknown`) →
+- **Назначение**: доказывает/опровергает reflected и stored XSS инертными
+  маркерами и **безопасными** (неисполняющимися) пейлоадами; верифицирует
+  чужих кандидатов; консолидирует подтверждённые находки в дерево атак.
+- **Метод (reflected)**: выбор эндпоинта из памяти → `make_marker`
+  (сессионно-уникальный токен) → `build_probe_url` → `http_get` →
+  `analyze_reflection` (контексты: `html_text`, `inside_tag`,
+  `attribute_value`, `script_code`, `comment`, `unknown`) →
   `plan_payloads` (безопасные ломики контекста) → повторный проб →
   `memory_save_finding` при неподэкранированном отражении. POST-пробы (body-параметры)
   — `network-write`: гейтятся манифестом модуля при любом профиле
   (`interrupt_on: {http_post: true}`), так что попадают в HITL-очередь даже в `yolo`.
+- **Метод (stored)**: одна кампания, один маркер, два хопа — канал ввода,
+  который сохраняет значение, и страница-рендер, которая позже возвращает
+  его обратно: выбор эндпоинта отправки с body-параметром → маркер ставится
+  через `build_form_body` (percent-кодированное form-тело) + `http_post`
+  под гейтом → запись факта кампании (`memory_add_fact`, предикат
+  `xss-marker-planted`, теги `["xss-stored"]` — по нему позднейшие обходы
+  находят кампанию) → обход страниц-рендеров через `http_get` +
+  `analyze_reflection` (маркер в GET-теле после отправки = значение
+  сохранилось; только в POST-ответе = обычное отражение, случай
+  reflected-метода) → безопасный пейлоад ставится тем же путём, повторный
+  обход и проверка рендера через `safe_payload_report` →
+  `memory_save_finding` (`type: "stored_xss"`, severity `high`,
+  `endpoint_ref` = эндпоинт-рендер, `evidence_refs` = оба запроса —
+  отправка + рендер). Маркер, который нигде не отрендерился, — не находка.
+  Каждая отправка маркера/пейлоада через POST — тот же `network-write` под
+  гейтом: в одной кампании ожидайте несколько подтверждений.
 - **Собственные инструменты** (`tools/marker.py`, `tools/reflection.py`):
-  `make_marker`, `build_probe_url`, `plan_payloads`, `analyze_reflection`,
-  `safe_payload_report` — все `passive` (чисто локальные вычисления).
+  `make_marker`, `build_probe_url`, `build_form_body`, `plan_payloads`,
+  `analyze_reflection`, `safe_payload_report` — все `passive` (чисто
+  локальные вычисления).
 - **События**: `FindingCandidate`.
 - **Гейты манифеста**: `interrupt_on: {http_post: true}` — POST гейтируется
   даже в `yolo`.
@@ -1687,8 +1704,12 @@ error: session could not be opened: module loading failed, 2 problem(s):
   `http_get`+`http_post`.
 - **Протокол верификации**: независимое воспроизведение шагов 2–6 (mark →
   probe → analyze → classify → verify → record), затем `update_finding_status`
-  (`verified`/`rejected` с reason).
-- **Протокол дерева**: три узла `precondition → enables → finding → leads_to → goal`.
+  (`verified`/`rejected` с reason). Stored-кандидат верифицируется **свежим
+  маркером** через ту же цепочку отправка → рендер: цепочка, воспроизводимая
+  только с исходно поставленным значением, отклоняется (`rejected`).
+- **Протокол дерева**: три узла `precondition → enables → finding → leads_to →
+  goal`; для stored-находки precondition — **сохранённый** (persisted) ввод
+  атакующего, а не параметр запроса.
 
 ### 12.3. `race-detector` — детектор race conditions (blackbox)
 

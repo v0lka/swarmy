@@ -52,6 +52,7 @@
 | **M5 Reference swarm and release** | P5.1–P5.5 | F5, F6 | Built-in `crawler` and `xss-detector` modules, minimal attack trees, demo session, report, v0.1 release | F5 demo session; `report.md` is generated from the F5 session; v0.1 acceptance (installation from git, D17) | 12 |
 | **M6 Console redesign** (post-v0.1) | P6.1–P6.5 + the post-M6 addendum (T6.A1–T6.A5) | — (spec D46/D47, D41/D48–D51, arch AD-11/AD-12/AD-13/AD-14) | Chat-centric console: the nudge path, thread reads, design tokens, two layout regimes, the full context window with agent chips, 7+1 tabs, the pinned HITL card, `f1`; the import-rule gate restored | A nudge reaches a running subagent; the console relayouts without losing state; the gate is green; the documents match; the addendum's session-start and MCP tasks are delivered; the session folder lands beside its config | 25 (20 of P6.1–P6.5 + the T6.A1–T6.A5 addendum) |
 | **M7 Race detection** (post-v0.1) | T6.B1–T6.B3 | — (spec D52, arch AD-15) | Synchronized burst primitive + opt-in contract + the `race-detector` module | A burst runs under the limiter with last-byte sync; `http_race` is opt-in and gated in every profile; the module loads with no engine change; the gate is green | 3 |
+| **M8 Stored XSS** (post-v0.1) | T6.C1–T6.C6 | — (no new decision: the D52 open-set precedent for the finding type, the module contract unchanged) | The `xss-detector` persistence method: the `stored_xss` finding type, the `build_form_body` form encoder, the `AGENT.md` stored method, the store→render fixture mode, the integration scenario, the documentation sync | A planted marker survives into a render page and lands as a verified `stored_xss` finding with the submit + render evidence refs; the escaped branch records no finding; the gate is green | 6 |
 
 Milestones depend linearly (phase composition and exact dependencies are in §11):
 
@@ -1812,6 +1813,143 @@ each ending with a full `make check`.
 > `Version: 0.7-draft`), AGENTS/SECURITY (the invariant-1 wording), both operator
 > guides (§7, §9.6/§9.7, §11, §12.3, §15.1), the root README, the scaffold skill and
 > `tests/unit/test_docs.py` — the doc-mirror drift guards.
+
+---
+
+## 10B. Stored XSS — "the xss-detector persistence method" (post-v0.1)
+
+**Composition:** T6.C1 the `stored_xss` finding type · T6.C2 the
+`build_form_body` form encoder · T6.C3 the stored-XSS method of
+`AGENT.md` · T6.C4 the echo-app store→render mode · T6.C5 the integration
+scenario · T6.C6 the documentation sync.
+**Basis:** no new design decision — the D52 open-set precedent
+(`FindingType` values live in a TEXT column: a new value is data, not a
+migration) and the unchanged module contract (arch §8): the stored method
+reuses the existing platform tools (`http_post`, `memory_add_fact`,
+`memory_save_finding`), so the arc needs zero engine changes
+(invariant 8) and no new event type, frontmatter key or gate — the
+existing `interrupt_on: {http_post: true}` covers every planting POST.
+The tasks are sized as six reviewable PRs (AGENTS.md: one task = one PR),
+each ending with a full `make check`.
+
+#### T6.C1 — The `stored_xss` finding type (`memory/models.py`)
+- **What:** `FindingType.STORED_XSS = "stored_xss"` (open-set value, no
+  migration — the D52 `race` precedent), the platform
+  `memory_save_finding` docstring enumerating it, the `memory.md` spec
+  enum list, and the model round-trip unit test.
+- **Where:** `src/swarmy/memory/models.py`, `src/swarmy/tools/platform.py`,
+  `specs/domains/memory.md`, `tests/unit/memory/test_models.py`.
+- **How:** the TEXT column stays; the enum mirror and the code comment
+  record the open-set reasoning; the docstring remains the LLM-facing
+  source of truth for the tool's `type` argument.
+- **Acceptance criteria:**
+  - [x] `stored_xss` round-trips through the finding models and the platform docstring names it
+  - [x] no schema migration (the D52 open-set precedent recorded in the code comment)
+
+#### T6.C2 — The `build_form_body` form encoder (`tools/marker.py`)
+- **What:** the `build_form_body(fields) -> str` tool and the
+  `_percent_encode` helper — a WHATWG "url-encoded form data" serializer
+  (safe bytes `*-._` literal, space → `+`, uppercase `%XX` for every other
+  UTF-8 byte), hand-rolled because `urllib` is a forbidden import root in
+  module tool files (the loader AST scan is root-wide, arch §8.5).
+- **Where:** `agents/xss-detector/tools/marker.py`,
+  `tests/unit/agents/test_detector_tools.py`.
+- **How:** pure local computation, `swarmy_risk_class = "passive"`; the
+  docstring tells the LLM to pass the result as `http_post`'s `body` with
+  `Content-Type: application/x-www-form-urlencoded` and why raw payloads
+  containing `&`/`=`/`<`/`>`/`%` must never go into a form body unencoded.
+- **Acceptance criteria:**
+  - [x] parser syntax characters (`&`, `=`, `+`, `%`) are percent-encoded; the field order is the insertion order
+  - [x] space → `+`, non-ASCII bytes → uppercase UTF-8 escapes; empty mapping and empty values are handled
+  - [x] the built body round-trips through the stdlib form parser (each payload arrives whole in exactly one field)
+
+#### T6.C3 — The stored-XSS method of `AGENT.md`
+- **What:** the rewritten manifest `description` (reflected **and stored**)
+  and the prompt body: the seven-step stored method (pick a
+  body-parameter submit endpoint → plant the marker via `build_form_body`
+  + the gated `http_post` → record the campaign fact
+  `xss-marker-planted`/`["xss-stored"]` → sweep render pages →
+  discriminate persisted vs plain reflection → verify with a safe payload
+  and `safe_payload_report` → `memory_save_finding` with
+  `type: "stored_xss"`, severity `high`, the render endpoint as
+  `endpoint_ref`, submit + render as `evidence_refs`), the autonomous
+  sweep entry (campaign facts first), the RD-5 fresh-marker
+  re-verification and the persisted-input tree precondition.
+- **Where:** `agents/xss-detector/AGENT.md`,
+  `tests/unit/agents/test_builtin_modules.py`.
+- **How:** no new frontmatter key, no new event, no new gate — the loader
+  validation and the 400-char description cap hold as before;
+  `FindingCandidate` stays the single declared event.
+- **Acceptance criteria:**
+  - [x] the manifest description routes stored XSS and stays within the 400-char cap
+  - [x] the frontmatter is unchanged apart from the description (the loader accepts the module)
+  - [x] the prompt forbids recording a marker that never renders anywhere
+
+#### T6.C4 — The echo-app store→render mode
+- **What:** the local fixture's comment mode: `POST /comment` (the store
+  half — the urlencoded `text` field, 400 when missing) and
+  `GET /comments` (the render half — stored values interpolated into
+  `<li>` unescaped by default, html-escaped with `?esc=1`), one comment
+  list per app instance, and the two sitemap entries.
+- **Where:** `tests/fixtures/echo_app/app.py`,
+  `tests/integration/http/test_echo_app_fixture.py`.
+- **How:** the same required-parameter contract style as the existing
+  redirect-out mode; per-instance state keeps parallel/parametrized
+  fixture servers isolated; the two branches give a scenario its hit and
+  its clear case.
+- **Acceptance criteria:**
+  - [x] a stored comment renders verbatim in `GET /comments` by default
+  - [x] `?esc=1` html-escapes every stored value
+  - [x] the comment state never leaks between fixture servers
+
+#### T6.C5 — The stored-XSS integration scenario
+- **What:** `test_full_stored_xss_chain_with_hitl_and_correlation` — the
+  full chain with the real built-in modules and platform tools (the
+  crawler records the submit + render endpoints; the detector plants the
+  marker, records the campaign fact, sweeps, verifies with a safe
+  payload and saves the `stored_xss` finding with exactly the submit +
+  render `evidence_refs`; the `verify_finding` policy re-verifies with a
+  fresh marker; the `tree_proposal` policy links the three attack nodes)
+  — and `test_escaped_render_records_no_finding` (the `?esc=1` negative:
+  no finding row, no lifecycle events, the campaign fact still recorded).
+- **Where:** `tests/integration/scenarios/test_stored_xss.py`.
+- **How:** `ScriptedChatModel` routed by the "reflected-XSS subagent"
+  marker (longest-match, the demo pattern); every gated POST approved
+  through the HITL queue with the never-reached-target-before-approval
+  invariant; the chain assertions are phase-in-any-chain (an interrupt
+  resume replays the L0 `task()` wrapper), with the candidate and
+  verification chains disjoint (RD-5 independence).
+- **Acceptance criteria:**
+  - [x] the finding is `stored_xss`/high/verified with exactly two evidence refs (the submit POST + the render GET) whose files exist on disk
+  - [x] `memory_search` finds the campaign fact through the real platform tool
+  - [x] the journal holds the full correlation trace; the candidate and verification chains are disjoint
+  - [x] the escaped branch records no finding and no lifecycle events
+
+#### T6.C6 — Documentation synchronization
+- **What:** the `builtins.md` spec section (the manifest verbatim with the
+  new description, `build_form_body` in the tool list, the reflected +
+  stored methods, the campaign-fact memory channel, the `stored_xss`
+  finding shape), §12.2 of both operator guides (the stored flow,
+  briefly), and this roadmap entry.
+- **Where:** `specs/domains/modules/builtins.md`, `docs/userguide.md`,
+  `docs/userguide-ru.md`, `docs/development/roadmap.md`.
+- **How:** vibespec-update for `builtins.md` (content-only — the spec tree
+  is unchanged, `INDEX.md` stays valid); the Russian guide mirrors the
+  English one section by section.
+- **Acceptance criteria:**
+  - [x] the manifest block in `builtins.md` matches `agents/xss-detector/AGENT.md` verbatim
+  - [x] both operator guides describe the stored flow
+  - [x] `make check` fully green
+
+> **Gate run (2026-12-09, M8 — stored XSS):** ruff (`src`/`tests`/`agents`) +
+> `ty` clean → unit 1421 passed, 92.50 % (≥ 85 %) → integration 90 passed,
+> 70.67 % (≥ 70 %, the two `test_stored_xss.py` scenario tests among them) →
+> smoke (`swarmy 0.1.0`, `--help`). The T6.C6 doc-sync landed in
+> `specs/domains/modules/builtins.md` (the manifest verbatim, `build_form_body`
+> in the tool list, the reflected + stored methods, the campaign-fact channel,
+> the `stored_xss` finding shape), §12.2 of both operator guides (the stored
+> flow) and this roadmap entry; the spec tree is unchanged (`INDEX.md` stays
+> valid, no new spec file).
 
 ---
 

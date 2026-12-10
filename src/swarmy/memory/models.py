@@ -41,9 +41,10 @@ class FindingStatus(StrEnum):
 
 
 class FindingType(StrEnum):
-    """Finding categories (open set - v0.1 ships xss/sqli/auth/race, §4.2)."""
+    """Finding categories (open set - v0.1 ships xss/stored_xss/sqli/auth/race, §4.2)."""
 
     XSS = "xss"
+    STORED_XSS = "stored_xss"  # open-set value, D52 precedent: TEXT column, no migration
     SQLI = "sqli"
     AUTH = "auth"
     RACE = "race"
